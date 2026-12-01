@@ -1,9 +1,12 @@
 --[[
-    SwatUI Library v15
-    - Fix: interface não some mais (jogo travando / morrer / respawn / fechar-abrir rápido)
-    - Novo: escala adaptativa (menu principal, mini menu, configurações e confirmação)
-    - Fix: "Save Main/Mini Menu Position" desligado => principal no CENTRO, mini no TOPO
-    - Posições salvas agora em fração da tela (não quebram em telas diferentes)
+    SwatUI Library v16
+    - Movimento refeito: arrasta pela barra de título, sem "puxões", sem travar no limite da tela
+      (o menu pode ficar até 80% fora da tela; a barra de título sempre fica alcançável)
+    - Novo: "Lock Menu Position" nas configurações (trava o menu no lugar)
+    - Novo: "Notification Position" (dropdown com 8 posições) + notificações redesenhadas
+    - Visual: sombra suave, gradientes de profundidade, brilho nas bordas ao passar o mouse,
+      animação ao trocar de aba, notificações com ícone e barra de tempo
+    - Mantém tudo da v15 (anti-sumiço, escala adaptativa, posições salvas)
 ]]
 
 local SwatUI = {}
@@ -1676,14 +1679,14 @@ function SwatUI:GetIcons() return LibraryIcons end
 -- TEMA — CORES MUITO MAIS VIBRANTES E CONTRASTADAS
 -- ============================================================
 local DefaultTheme = {
-    Background   = Color3.fromRGB(10, 11, 16),
-    BackgroundAlt= Color3.fromRGB(14, 16, 23),
-    Panel        = Color3.fromRGB(20, 23, 32),
-    Element      = Color3.fromRGB(30, 35, 47),
-    ElementHover = Color3.fromRGB(46, 54, 72),
+    Background   = Color3.fromRGB(8, 9, 15),
+    BackgroundAlt= Color3.fromRGB(12, 14, 22),
+    Panel        = Color3.fromRGB(18, 21, 32),
+    Element      = Color3.fromRGB(26, 31, 45),
+    ElementHover = Color3.fromRGB(40, 48, 70),
     ElementActive= Color3.fromRGB(60, 40, 80),
-    Stroke       = Color3.fromRGB(58, 66, 86),
-    StrokeLight  = Color3.fromRGB(96, 108, 134),
+    Stroke       = Color3.fromRGB(46, 54, 76),
+    StrokeLight  = Color3.fromRGB(84, 96, 128),
     Accent       = Color3.fromRGB(88, 190, 255),   -- azul elétrico vivo
     AccentHover  = Color3.fromRGB(160, 220, 255),
     AccentDark   = Color3.fromRGB(36, 108, 200),
@@ -1693,7 +1696,7 @@ local DefaultTheme = {
     Success      = Color3.fromRGB(80, 235, 145),
     Warning      = Color3.fromRGB(255, 200, 70),
     Error        = Color3.fromRGB(255, 96, 96),
-    CornerRadius = 13,
+    CornerRadius = 14,
     TitleFont    = Enum.Font.GothamBold,
     ElementFont  = Enum.Font.Gotham,
 }
@@ -1740,13 +1743,27 @@ local function IsTouchDevice() return UserInputService.TouchEnabled end
 -- ============================================================
 -- Todas as posições de janela são guardadas como FRAÇÃO da tela (scale puro),
 -- assim o UIScale não bagunça os offsets.
-local function SetCenterPos(frame, cx, cy)
+-- Quanto do menu precisa continuar visível: 20% (mín. 150px na horizontal / 60px na vertical).
+-- Assim ele pode ir até ~80% pra fora da tela, mas a barra de título (topo) nunca some.
+local function CenterBounds(w, h)
     local vp = GetViewport()
-    if vp.X < 1 or vp.Y < 1 then return end
-    local half = frame.AbsoluteSize * 0.5
-    if half.X * 2 > vp.X then cx = vp.X * 0.5 else cx = math.clamp(cx, half.X, vp.X - half.X) end
-    if half.Y * 2 > vp.Y then cy = vp.Y * 0.5 else cy = math.clamp(cy, half.Y, vp.Y - half.Y) end
-    frame.Position = UDim2.fromScale(cx / vp.X, cy / vp.Y)
+    local vx = math.min(w, math.max(w * 0.2, 150))
+    local vy = math.min(h, math.max(h * 0.2, 60))
+    return vp, vx - w / 2, vp.X - vx + w / 2, h / 2, vp.Y - vy + h / 2
+end
+
+local function ClampCenter(cx, cy, w, h)
+    local vp, minX, maxX, minY, maxY = CenterBounds(w, h)
+    if minX > maxX then cx = vp.X * 0.5 else cx = math.clamp(cx, minX, maxX) end
+    if minY > maxY then cy = vp.Y * 0.5 else cy = math.clamp(cy, minY, maxY) end
+    return cx, cy, vp
+end
+
+local function SetCenterPos(frame, cx, cy)
+    local vp0 = GetViewport()
+    if vp0.X < 1 or vp0.Y < 1 then return end
+    local nx, ny, vp = ClampCenter(cx, cy, frame.AbsoluteSize.X, frame.AbsoluteSize.Y)
+    frame.Position = UDim2.fromScale(nx / vp.X, ny / vp.Y)
 end
 
 local function GetCenterFrac(frame)
@@ -1755,16 +1772,13 @@ local function GetCenterFrac(frame)
     return { X = c.X / vp.X, Y = c.Y / vp.Y }
 end
 
--- mantém o frame (de tamanho w x h já escalado por s) dentro da tela
+-- mantém o frame (de tamanho w x h já escalado por s) dentro dos limites
 local function ClampFramePos(frame, w, h, s)
-    local vp = GetViewport()
-    if vp.X < 1 or vp.Y < 1 then return end
+    local vp0 = GetViewport()
+    if vp0.X < 1 or vp0.Y < 1 then return end
     local p = frame.Position
-    local cx, cy = p.X.Scale * vp.X, p.Y.Scale * vp.Y
-    local hx, hy = w * s * 0.5, h * s * 0.5
-    if hx * 2 > vp.X then cx = vp.X * 0.5 else cx = math.clamp(cx, hx, vp.X - hx) end
-    if hy * 2 > vp.Y then cy = vp.Y * 0.5 else cy = math.clamp(cy, hy, vp.Y - hy) end
-    frame.Position = UDim2.fromScale(cx / vp.X, cy / vp.Y)
+    local nx, ny, vp = ClampCenter(p.X.Scale * vp0.X, p.Y.Scale * vp0.Y, w * s, h * s)
+    frame.Position = UDim2.fromScale(nx / vp.X, ny / vp.Y)
 end
 
 -- escala: cresce um pouco em telas grandes e SEMPRE encolhe se não couber na tela
@@ -1805,28 +1819,32 @@ end
 -- ============================================================
 -- DRAG HELPERS
 -- ============================================================
-local function MakeDraggable(frame, onEnd)
-    local dragging, dragStart, startCenter = false, nil, nil
-    local c1 = frame.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startCenter = frame.AbsolutePosition + frame.AbsoluteSize * 0.5
-        end
+-- Arrasta `target` segurando em `handle` (ex.: a barra de título).
+-- Só segue o dedo/mouse que iniciou o arrasto (sem "pulo" e sem arrastar ao rolar a lista).
+local function MakeDraggable(handle, target, canDrag, onEnd)
+    target = target or handle
+    local dragging, dragInput, dragStart, startCenter = false, nil, nil, nil
+    local c1 = handle.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1
+            and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        if dragging then return end
+        if canDrag and not canDrag() then return end
+        dragging = true
+        dragInput = input
+        dragStart = input.Position
+        startCenter = target.AbsolutePosition + target.AbsoluteSize * 0.5
     end)
     local c2 = UserInputService.InputChanged:Connect(function(input)
         if not dragging then return end
-        if input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input == dragInput then
             local d = input.Position - dragStart
-            SetCenterPos(frame, startCenter.X + d.X, startCenter.Y + d.Y)
+            SetCenterPos(target, startCenter.X + d.X, startCenter.Y + d.Y)
         end
     end)
     local c3 = UserInputService.InputEnded:Connect(function(input)
-        if (input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch) and dragging then
+        if dragging and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1) then
             dragging = false
+            dragInput = nil
             if onEnd then task.spawn(onEnd) end
         end
     end)
@@ -1969,6 +1987,25 @@ local function NewElement(type, baseFrame)
         task.delay(dur * 2, function() Tween(baseFrame, dur, { BackgroundColor3 = back }) end)
     end
     el.AnimateColor = function(_, color, dur) Tween(baseFrame, dur or 0.3, { BackgroundColor3 = color }) end
+
+    -- v16: polimento visual central (vale pra todos os elementos)
+    pcall(function()
+        if baseFrame:IsA("GuiObject") and not baseFrame:FindFirstChild("SwatDepth") then
+            Create("UIGradient", {
+                Name = "SwatDepth", Rotation = 90,
+                Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(206, 212, 230)),
+            }).Parent = baseFrame
+        end
+        local stroke = baseFrame:FindFirstChildOfClass("UIStroke")
+        local hit
+        for _, ch in ipairs(baseFrame:GetChildren()) do
+            if ch:IsA("TextButton") and ch.Size == UDim2.new(1, 0, 1, 0) then hit = ch; break end
+        end
+        if stroke and hit then
+            hit.MouseEnter:Connect(function() Tween(stroke, 0.15, { Color = Theme.StrokeLight }) end)
+            hit.MouseLeave:Connect(function() Tween(stroke, 0.22, { Color = Theme.Stroke }) end)
+        end
+    end)
     return el
 end
 
@@ -2119,6 +2156,8 @@ function SwatUI:CreateWindow(title, size)
     })
     tabPanel.Parent = container
     self.TabPanel = tabPanel
+    Create("UIGradient", { Name = "SwatDepth", Rotation = 90,
+        Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(200, 207, 226)) }).Parent = tabPanel
 
     Create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }).Parent = tabPanel
     Create("UIPadding", {
@@ -2151,6 +2190,8 @@ function SwatUI:CreateWindow(title, size)
     }, { Corner(14), Stroke(Theme.Stroke, 1) })
     tabContainer.Parent = contentFrame
     self.TabContainer = tabContainer
+    Create("UIGradient", { Name = "SwatDepth", Rotation = 90,
+        Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(204, 210, 228)) }).Parent = tabContainer
 
     -- ============ MINI BAR ============
     local miniBar = Create("Frame", {
@@ -2163,6 +2204,56 @@ function SwatUI:CreateWindow(title, size)
     self.MinimizedFrame = miniBar
     local miniScale = Create("UIScale", { Name = "SwatAutoScale", Scale = 1 })
     miniScale.Parent = miniBar
+
+    -- ============ SOMBRA SUAVE (v16) ============
+    -- fica atrás da janela (irmã dela no ScreenGui) e acompanha posição/tamanho/escala
+    local function attachShadow(frame, radius)
+        local holder = Create("Frame", {
+            Name = "SwatShadow", AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 0, Visible = false,
+        })
+        holder.Parent = gui
+        local layers, alphas = {}, { 0.80, 0.89, 0.95 }
+        for i, g in ipairs({ 6, 14, 24 }) do
+            local l = Create("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 5),
+                Size = UDim2.new(1, g * 2, 1, g * 2),
+                BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 0,
+            }, { Corner(radius + g) })
+            l.Parent = holder
+            layers[i] = l
+        end
+        local function sync()
+            if not holder.Parent then return end
+            local vis = frame.Visible and frame.AbsoluteSize.X > 8
+            holder.Visible = vis
+            if not vis then return end
+            local c = frame.AbsolutePosition + frame.AbsoluteSize * 0.5
+            holder.Position = UDim2.fromOffset(c.X, c.Y)
+            holder.Size = UDim2.fromOffset(frame.AbsoluteSize.X, frame.AbsoluteSize.Y)
+            local ft = frame.BackgroundTransparency
+            for i, l in ipairs(layers) do
+                l.BackgroundTransparency = 1 - (1 - alphas[i]) * (1 - ft)
+            end
+        end
+        for _, prop in ipairs({ "AbsolutePosition", "AbsoluteSize", "Visible", "BackgroundTransparency" }) do
+            frame:GetPropertyChangedSignal(prop):Connect(sync)
+        end
+        sync()
+        return holder
+    end
+    attachShadow(main, 16)
+    attachShadow(miniBar, 22)
+
+    -- brilho que "passeia" na linha de destaque do título
+    pcall(function()
+        local g = titleAccentLine:FindFirstChildOfClass("UIGradient")
+        if g then
+            g.Offset = Vector2.new(-0.6, 0)
+            TweenService:Create(g, TweenInfo.new(2.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+                { Offset = Vector2.new(0.6, 0) }):Play()
+        end
+    end)
 
     Create("Frame", {
         Size = UDim2.new(1, -28, 0, 2), Position = UDim2.new(0, 14, 0, 0),
@@ -2250,6 +2341,7 @@ function SwatUI:CreateWindow(title, size)
     self._alive = true            -- só vira false quando o usuário fecha o menu de verdade
     self._cleanup = {}
     self._lastStateChange = os.clock()
+    self._locked = saveData["LockMenu"] or false   -- Lock Menu Position
 
     local MINI_HEIGHT = 44
     local MINI_TOP_MARGIN = 12
@@ -2288,35 +2380,18 @@ function SwatUI:CreateWindow(title, size)
     if self._saveMainPos and saveData["MainPosF"] then main.Position = mainTargetPos() end
     if self._saveMiniPos and saveData["MiniPosF"] then miniBar.Position = miniTargetPos() end
 
-    -- arrastar o menu grande (salva ao soltar, só se o toggle estiver ligado)
-    table.insert(self._cleanup, MakeDraggable(main, function()
+    -- arrastar o menu grande: segurando na BARRA DE TÍTULO (salva ao soltar, se o toggle estiver ligado)
+    local function canDragMenu() return not self._locked end
+    table.insert(self._cleanup, MakeDraggable(titleBar, main, canDragMenu, function()
         if self._saveMainPos then captureMainPos() end
     end))
 
-    -- arrastar o mini menu
-    local draggingMini, miniStartMouse, miniStartCenter = false, nil, nil
-    dragArea.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            draggingMini = true
-            miniStartMouse = input.Position
-            miniStartCenter = miniBar.AbsolutePosition + miniBar.AbsoluteSize * 0.5
-        end
-    end)
-    table.insert(self._cleanup, UserInputService.InputChanged:Connect(function(input)
-        if draggingMini and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - miniStartMouse
-            SetCenterPos(miniBar, miniStartCenter.X + d.X, miniStartCenter.Y + d.Y)
-        end
-    end))
-    table.insert(self._cleanup, UserInputService.InputEnded:Connect(function(input)
-        if draggingMini and (input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            draggingMini = false
-            if self._saveMiniPos then captureMiniPos() end
-        end
-    end))
+    -- arrastar o mini menu (pela alça da esquerda OU pela área do relógio: nunca fica preso fora da tela)
+    local function onMiniDragEnd()
+        if self._saveMiniPos then captureMiniPos() end
+    end
+    table.insert(self._cleanup, MakeDraggable(dragArea, miniBar, canDragMenu, onMiniDragEnd))
+    table.insert(self._cleanup, MakeDraggable(clockArea, miniBar, canDragMenu, onMiniDragEnd))
 
     -- ------------------------------------------------------------
     -- ESTADOS COM TOKEN: um callback atrasado NUNCA esconde algo
@@ -3406,7 +3481,8 @@ function SwatUI:CreateWindow(title, size)
             layoutSettings()
             settingsPanel.Visible = true
             settingsPanel.Size = UDim2.new(0, PANEL_WIDTH, 0, 0)
-            Tween(settingsPanel, 0.22, { Size = UDim2.new(0, PANEL_WIDTH, 0, PANEL_HEIGHT) })
+            TweenService:Create(settingsPanel, TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+                { Size = UDim2.new(0, PANEL_WIDTH, 0, PANEL_HEIGHT) }):Play()
         else
             Tween(settingsPanel, 0.18, { Size = UDim2.new(0, PANEL_WIDTH, 0, 0) })
             task.delay(0.19, function() if not settingsOpen then settingsPanel.Visible = false end end)
@@ -3481,6 +3557,31 @@ function SwatUI:CreateWindow(title, size)
         saveData["NotifyDuration"] = v; persist()
     end)
 
+    local NOTIFY_LAYOUT = {
+        ["Top Right"]     = { ax = 1,   sx = 1,   ox = -10, v = "Top",    dx = 1 },
+        ["Top Center"]    = { ax = 0.5, sx = 0.5, ox = 0,   v = "Top",    dx = 0 },
+        ["Top Left"]      = { ax = 0,   sx = 0,   ox = 10,  v = "Top",    dx = -1 },
+        ["Middle Right"]  = { ax = 1,   sx = 1,   ox = -10, v = "Center", dx = 1 },
+        ["Middle Left"]   = { ax = 0,   sx = 0,   ox = 10,  v = "Center", dx = -1 },
+        ["Bottom Right"]  = { ax = 1,   sx = 1,   ox = -10, v = "Bottom", dx = 1 },
+        ["Bottom Center"] = { ax = 0.5, sx = 0.5, ox = 0,   v = "Bottom", dx = 0 },
+        ["Bottom Left"]   = { ax = 0,   sx = 0,   ox = 10,  v = "Bottom", dx = -1 },
+    }
+    local NOTIFY_POSITIONS = { "Top Right", "Top Center", "Top Left", "Middle Right",
+        "Middle Left", "Bottom Right", "Bottom Center", "Bottom Left" }
+    self._notifyPos = NOTIFY_LAYOUT[saveData["NotifyPos"]] and saveData["NotifyPos"] or "Top Right"
+    panelDropdown("Notification Position", NOTIFY_POSITIONS, self._notifyPos, function(v)
+        if not NOTIFY_LAYOUT[v] then return end
+        self._notifyPos = v
+        saveData["NotifyPos"] = v
+        persist()
+        if self._ApplyNotifyPos then self:_ApplyNotifyPos() end
+        if not self._resetting and self.Notify then
+            self:Notify({ Title = "Notifications", Description = "Position: " .. v, Duration = 2, Type = "info" })
+        end
+    end)
+    panelRefs[#panelRefs].default = "Top Right"
+
     -- ============================================================
     -- NOVOS TOGGLES: Save Mini / Save Main Position
     -- ============================================================
@@ -3499,6 +3600,13 @@ function SwatUI:CreateWindow(title, size)
         if v then captureMainPos() end
         if not v then saveData["MainPosF"] = nil; saveData["MainPos"] = nil; persist() end
     end)
+
+    panelToggle("Lock Menu Position", self._locked, function(v)
+        self._locked = v
+        saveData["LockMenu"] = v
+        persist()
+    end)
+    panelRefs[#panelRefs].default = false
 
     local autoResize = saveData["AutoResize"] or false
     self._autoResizeOn = autoResize
@@ -3559,6 +3667,7 @@ function SwatUI:CreateWindow(title, size)
         table.insert(resizeConns, resizeHandle.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
+                if self._locked then return end
                 dragging = true; start = input.Position; startSize = main.AbsoluteSize
                 startCenter = main.AbsolutePosition + main.AbsoluteSize * 0.5
             end
@@ -3621,6 +3730,7 @@ function SwatUI:CreateWindow(title, size)
         table.insert(dragBarConns, dragBar.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
+                if self._locked then return end
                 dragging = true; start = input.Position; startPos = main.AbsolutePosition + main.AbsoluteSize * 0.5
                 Tween(dragBar, 0.15, { BackgroundTransparency = 0.2 })
             end
@@ -3667,8 +3777,11 @@ function SwatUI:CreateWindow(title, size)
             self.CurrentAccentDark = Theme.AccentDark
             self.CurrentAccentHover = Theme.AccentHover
 
+            self._resetting = true
             self._saveMiniPos = false
             self._saveMainPos = false
+            self._locked = false
+            self._notifyPos = "Top Right"
             main.Position = UDim2.fromScale(0.5, 0.5)
             miniBar.Position = defaultMiniPos()
 
@@ -3699,6 +3812,8 @@ function SwatUI:CreateWindow(title, size)
         pcall(function()
             self:ApplyThemeColor("Blue")
             persist()
+            self._resetting = false
+            if self._ApplyNotifyPos then self:_ApplyNotifyPos() end
             self:Notify({ Title = "Reset", Description = "All settings restored!", Duration = 2, Type = "success" })
         end)
     end)
@@ -3909,6 +4024,9 @@ function SwatUI:CreateWindow(title, size)
             tab._selected = true
             self.CurrentTab = tab
             tabContent.Visible = true
+            tabContent.Position = UDim2.new(0, 0, 0, 14)
+            TweenService:Create(tabContent, TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+                { Position = UDim2.new(0, 0, 0, 0) }):Play()
             Tween(tabButton, 0.15, { BackgroundColor3 = self.CurrentAccentDark or Theme.ElementActive })
             Tween(tabLabel, 0.15, { TextColor3 = Color3.fromRGB(255, 255, 255) })
             if tab.Icon then Tween(tab.Icon, 0.15, { ImageColor3 = Color3.fromRGB(255, 255, 255) }) end
@@ -3952,6 +4070,24 @@ function SwatUI:CreateWindow(title, size)
         return self:_ExtendTab(tab)
     end
 
+    local NOTIFY_ICONS = { info = "info", success = "circle-check", warning = "triangle-alert", error = "circle-x" }
+
+    local function layoutNotifyHolder(holder)
+        local L = NOTIFY_LAYOUT[self._notifyPos or "Top Right"] or NOTIFY_LAYOUT["Top Right"]
+        local nW = math.clamp(GetViewport().X * 0.34, 190, isTouch and 270 or 310)
+        local topPad = 64
+        holder.AnchorPoint = Vector2.new(L.ax, 0)
+        holder.Size = UDim2.new(0, nW, 1, -(topPad + 12))
+        holder.Position = UDim2.new(L.sx, L.ox, 0, topPad)
+        local layout = holder:FindFirstChildOfClass("UIListLayout")
+        if layout then layout.VerticalAlignment = Enum.VerticalAlignment[L.v] end
+    end
+
+    function self:_ApplyNotifyPos()
+        local holder = gui:FindFirstChild("Notifications")
+        if holder then layoutNotifyHolder(holder) end
+    end
+
     function self:Notify(config)
         local cfg = type(config) == "table" and config or { Title = "Notice", Description = tostring(config) }
         local duration = cfg.Duration or 3
@@ -3963,69 +4099,114 @@ function SwatUI:CreateWindow(title, size)
 
         local holder = gui:FindFirstChild("Notifications")
         if not holder then
-            local nW = math.clamp(GetViewport().X * 0.34, 180, isTouch and 260 or 300)
-            holder = Create("Frame", {
-                Name = "Notifications",
-                Size = UDim2.new(0, nW, 1, 0),
-                Position = UDim2.new(1, -(nW + 10), 0, 90),
-                BackgroundTransparency = 1, ZIndex = 40,
-            })
+            holder = Create("Frame", { Name = "Notifications", BackgroundTransparency = 1, ZIndex = 40 })
             holder.Parent = gui
             Create("UIListLayout", {
                 SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8),
-                VerticalAlignment = Enum.VerticalAlignment.Top,
+                HorizontalAlignment = Enum.HorizontalAlignment.Center,
             }).Parent = holder
         end
+        layoutNotifyHolder(holder)
+        local L = NOTIFY_LAYOUT[self._notifyPos or "Top Right"] or NOTIFY_LAYOUT["Top Right"]
 
-        local notif = Create("Frame", {
-            Size = UDim2.new(1, 0, 0, 64),
+        -- "slot" é controlado pelo UIListLayout; o "card" dentro dele é que anima
+        self._notifyN = (self._notifyN or 0) + 1
+        local slot = Create("Frame", {
+            Size = UDim2.new(1, 0, 0, 66), BackgroundTransparency = 1,
+            LayoutOrder = self._notifyN, ClipsDescendants = false,
+        })
+        slot.Parent = holder
+
+        local dx = L.dx * 30
+        local dy = (L.dx == 0) and ((L.v == "Bottom") and 24 or -24) or 0
+        local card = Create("Frame", {
+            Size = UDim2.new(1, 0, 0, 64), Position = UDim2.new(0, dx, 0, dy),
             BackgroundColor3 = Theme.Panel, BackgroundTransparency = 1,
             BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 41,
-        }, { Corner(12), Stroke(color, 1.5) })
-        notif.Parent = holder
-        notif.Position = UDim2.new(0, 20, 0, 0)
+        }, { Corner(12), Stroke(color, 1.5), Gradient(Color3.new(1, 1, 1), Color3.fromRGB(205, 212, 230), 90) })
+        card.Parent = slot
+        local cardStroke = card:FindFirstChildOfClass("UIStroke")
+        cardStroke.Transparency = 1
 
         local bar = Create("Frame", {
             Size = UDim2.new(0, 4, 1, 0), BackgroundColor3 = color, BorderSizePixel = 0, ZIndex = 42,
         }, { Gradient(color, color:Lerp(Theme.Background, 0.4), 90) })
-        bar.Parent = notif
+        bar.Parent = card
+
+        local textX = 16
+        local icon
+        local iconId = LibraryIcons[NOTIFY_ICONS[kind] or "info"]
+        if iconId then
+            icon = Create("ImageLabel", {
+                Size = UDim2.new(0, 22, 0, 22), Position = UDim2.new(0, 16, 0.5, -11),
+                BackgroundTransparency = 1, Image = "rbxassetid://" .. iconId,
+                ImageColor3 = color, ImageTransparency = 1, ZIndex = 42,
+            })
+            icon.Parent = card
+            textX = 48
+        end
 
         local titleLbl = Create("TextLabel", {
-            Size = UDim2.new(1, -40, 0, 18), Position = UDim2.new(0, 16, 0, 8),
+            Size = UDim2.new(1, -(textX + 12), 0, 18), Position = UDim2.new(0, textX, 0, 9),
             BackgroundTransparency = 1, Text = cfg.Title or "Notice",
             TextColor3 = Theme.Text, Font = Theme.TitleFont, TextSize = 11,
-            TextXAlignment = Enum.TextXAlignment.Left, TextTransparency = 1, ZIndex = 42,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            TextTransparency = 1, ZIndex = 42,
         })
-        titleLbl.Parent = notif
+        titleLbl.Parent = card
 
         local descLbl = Create("TextLabel", {
-            Size = UDim2.new(1, -32, 0, 28), Position = UDim2.new(0, 16, 0, 28),
+            Size = UDim2.new(1, -(textX + 12), 0, 28), Position = UDim2.new(0, textX, 0, 28),
             BackgroundTransparency = 1, Text = cfg.Description or "",
             TextColor3 = Theme.TextDim, Font = Theme.ElementFont, TextSize = 10,
-            TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, TextTransparency = 1, ZIndex = 42,
+            TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+            TextWrapped = true, TextTransparency = 1, ZIndex = 42,
         })
-        descLbl.Parent = notif
+        descLbl.Parent = card
 
-        TweenService:Create(notif, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        -- barra de tempo (encolhe até a notificação sumir)
+        local prog = Create("Frame", {
+            Size = UDim2.new(1, 0, 0, 2), Position = UDim2.new(0, 0, 1, -2),
+            BackgroundColor3 = color, BackgroundTransparency = 0.25, BorderSizePixel = 0, ZIndex = 43,
+        })
+        prog.Parent = card
+
+        TweenService:Create(card, TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
             Position = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 0,
         }):Play()
+        Tween(cardStroke, 0.3, { Transparency = 0 })
         Tween(titleLbl, 0.3, { TextTransparency = 0 })
         Tween(descLbl, 0.3, { TextTransparency = 0 })
+        if icon then Tween(icon, 0.3, { ImageTransparency = 0 }) end
+        TweenService:Create(prog, TweenInfo.new(math.max(duration, 0.5), Enum.EasingStyle.Linear), {
+            Size = UDim2.new(0, 0, 0, 2),
+        }):Play()
 
         task.delay(duration, function()
-            if not (notif and notif.Parent) then return end
-            local exitTween = TweenService:Create(notif, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-                Position = UDim2.new(0, 60, 0, 0), BackgroundTransparency = 1,
+            if not (card and card.Parent) then return end
+            local out = TweenService:Create(card, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {
+                Position = UDim2.new(0, dx, 0, dy), BackgroundTransparency = 1,
             })
-            exitTween:Play()
-            Tween(titleLbl, 0.3, { TextTransparency = 1 })
-            Tween(descLbl, 0.3, { TextTransparency = 1 })
-            Tween(bar, 0.3, { BackgroundTransparency = 1 })
-            exitTween.Completed:Connect(function() if notif then notif:Destroy() end end)
+            out:Play()
+            Tween(cardStroke, 0.25, { Transparency = 1 })
+            Tween(titleLbl, 0.25, { TextTransparency = 1 })
+            Tween(descLbl, 0.25, { TextTransparency = 1 })
+            Tween(bar, 0.25, { BackgroundTransparency = 1 })
+            Tween(prog, 0.25, { BackgroundTransparency = 1 })
+            if icon then Tween(icon, 0.25, { ImageTransparency = 1 }) end
+            out.Completed:Connect(function()
+                if not (slot and slot.Parent) then return end
+                local collapse = Tween(slot, 0.2, { Size = UDim2.new(1, 0, 0, 0) })
+                collapse.Completed:Connect(function() if slot then slot:Destroy() end end)
+            end)
         end)
 
-        return notif
+        return card
     end
+
+    -- corrige: antes o "Enable Notifications" desligado era sobrescrito ao definir o Notify
+    _realNotify = self.Notify
+    applyNotifyEnabled()
 
     return self
 end
