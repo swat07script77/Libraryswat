@@ -1,12 +1,9 @@
 --[[
-    SwatUI Library v16
-    - Movimento refeito: arrasta pela barra de título, sem "puxões", sem travar no limite da tela
-      (o menu pode ficar até 80% fora da tela; a barra de título sempre fica alcançável)
-    - Novo: "Lock Menu Position" nas configurações (trava o menu no lugar)
-    - Novo: "Notification Position" (dropdown com 8 posições) + notificações redesenhadas
-    - Visual: sombra suave, gradientes de profundidade, brilho nas bordas ao passar o mouse,
-      animação ao trocar de aba, notificações com ícone e barra de tempo
-    - Mantém tudo da v15 (anti-sumiço, escala adaptativa, posições salvas)
+    SwatUI Library v17
+    - Arrastar: usa o esquema simples (InputBegan no frame + input.Changed pra soltar +
+      UserInputService.InputChanged com Delta), igual no PC (mouse) e no celular (toque)
+    - Removida a sombra preta atrás do menu
+    - Interface mantida igual à v16
 ]]
 
 local SwatUI = {}
@@ -1819,36 +1816,58 @@ end
 -- ============================================================
 -- DRAG HELPERS
 -- ============================================================
--- Arrasta `target` segurando em `handle` (ex.: a barra de título).
--- Só segue o dedo/mouse que iniciou o arrasto (sem "pulo" e sem arrastar ao rolar a lista).
-local function MakeDraggable(handle, target, canDrag, onEnd)
+-- posição "crua" (sem limites): é o mesmo comportamento do código simples de arrastar
+local function SetCenterRaw(frame, cx, cy)
+    local vp = GetViewport()
+    if vp.X < 1 or vp.Y < 1 then return end
+    frame.Position = UDim2.fromScale(cx / vp.X, cy / vp.Y)
+end
+
+-- ao SOLTAR: se sobrou menos de ~20% (mín. 150px) visível, traz de volta pra tela
+local function SettleFrame(frame)
+    local c = frame.AbsolutePosition + frame.AbsoluteSize * 0.5
+    SetCenterPos(frame, c.X, c.Y)
+end
+
+-- Arrastar (mouse e toque):
+--   InputBegan no frame -> guarda início; input.Changed detecta o fim (State.End);
+--   UserInputService.InputChanged move pelo Delta.
+-- `canStart(input)` (opcional) decide se aquele clique/toque pode iniciar o arrasto.
+local function MakeDraggable(handle, target, canDrag, onEnd, canStart)
     target = target or handle
-    local dragging, dragInput, dragStart, startCenter = false, nil, nil, nil
+    local dragging, dragStart, startCenter = false, nil, nil
+
     local c1 = handle.InputBegan:Connect(function(input)
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1
-            and input.UserInputType ~= Enum.UserInputType.Touch then return end
-        if dragging then return end
-        if canDrag and not canDrag() then return end
-        dragging = true
-        dragInput = input
-        dragStart = input.Position
-        startCenter = target.AbsolutePosition + target.AbsoluteSize * 0.5
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            if canDrag and not canDrag() then return end
+            if canStart and not canStart(input) then return end
+
+            dragging = true
+            dragStart = input.Position
+            startCenter = target.AbsolutePosition + target.AbsoluteSize * 0.5
+
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    if dragging then
+                        dragging = false
+                        SettleFrame(target)
+                        if onEnd then task.spawn(onEnd) end
+                    end
+                end
+            end)
+        end
     end)
+
     local c2 = UserInputService.InputChanged:Connect(function(input)
-        if not dragging then return end
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input == dragInput then
-            local d = input.Position - dragStart
-            SetCenterPos(target, startCenter.X + d.X, startCenter.Y + d.Y)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            SetCenterRaw(target, startCenter.X + delta.X, startCenter.Y + delta.Y)
         end
     end)
-    local c3 = UserInputService.InputEnded:Connect(function(input)
-        if dragging and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1) then
-            dragging = false
-            dragInput = nil
-            if onEnd then task.spawn(onEnd) end
-        end
-    end)
-    return function() c1:Disconnect(); c2:Disconnect(); c3:Disconnect() end
+
+    return function() c1:Disconnect(); c2:Disconnect() end
 end
 
 local function TrackDrag(button, onDrag)
@@ -2205,46 +2224,6 @@ function SwatUI:CreateWindow(title, size)
     local miniScale = Create("UIScale", { Name = "SwatAutoScale", Scale = 1 })
     miniScale.Parent = miniBar
 
-    -- ============ SOMBRA SUAVE (v16) ============
-    -- fica atrás da janela (irmã dela no ScreenGui) e acompanha posição/tamanho/escala
-    local function attachShadow(frame, radius)
-        local holder = Create("Frame", {
-            Name = "SwatShadow", AnchorPoint = Vector2.new(0.5, 0.5),
-            BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 0, Visible = false,
-        })
-        holder.Parent = gui
-        local layers, alphas = {}, { 0.80, 0.89, 0.95 }
-        for i, g in ipairs({ 6, 14, 24 }) do
-            local l = Create("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 5),
-                Size = UDim2.new(1, g * 2, 1, g * 2),
-                BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 0,
-            }, { Corner(radius + g) })
-            l.Parent = holder
-            layers[i] = l
-        end
-        local function sync()
-            if not holder.Parent then return end
-            local vis = frame.Visible and frame.AbsoluteSize.X > 8
-            holder.Visible = vis
-            if not vis then return end
-            local c = frame.AbsolutePosition + frame.AbsoluteSize * 0.5
-            holder.Position = UDim2.fromOffset(c.X, c.Y)
-            holder.Size = UDim2.fromOffset(frame.AbsoluteSize.X, frame.AbsoluteSize.Y)
-            local ft = frame.BackgroundTransparency
-            for i, l in ipairs(layers) do
-                l.BackgroundTransparency = 1 - (1 - alphas[i]) * (1 - ft)
-            end
-        end
-        for _, prop in ipairs({ "AbsolutePosition", "AbsoluteSize", "Visible", "BackgroundTransparency" }) do
-            frame:GetPropertyChangedSignal(prop):Connect(sync)
-        end
-        sync()
-        return holder
-    end
-    attachShadow(main, 16)
-    attachShadow(miniBar, 22)
-
     -- brilho que "passeia" na linha de destaque do título
     pcall(function()
         local g = titleAccentLine:FindFirstChildOfClass("UIGradient")
@@ -2380,11 +2359,22 @@ function SwatUI:CreateWindow(title, size)
     if self._saveMainPos and saveData["MainPosF"] then main.Position = mainTargetPos() end
     if self._saveMiniPos and saveData["MiniPosF"] then miniBar.Position = miniTargetPos() end
 
-    -- arrastar o menu grande: segurando na BARRA DE TÍTULO (salva ao soltar, se o toggle estiver ligado)
+    -- arrastar o menu grande: pelo frame todo (salva ao soltar, se o toggle estiver ligado).
+    -- Não inicia o arrasto por cima das áreas que rolam (abas, conteúdo, configurações).
     local function canDragMenu() return not self._locked end
-    table.insert(self._cleanup, MakeDraggable(titleBar, main, canDragMenu, function()
+    local function pointInside(g, p)
+        if not g or not g.Visible then return false end
+        local ap, as = g.AbsolutePosition, g.AbsoluteSize
+        return p.X >= ap.X and p.X <= ap.X + as.X and p.Y >= ap.Y and p.Y <= ap.Y + as.Y
+    end
+    local function canStartMainDrag(input)
+        local p = input.Position
+        return not (pointInside(self.TabContainer, p) or pointInside(self.TabPanel, p)
+            or pointInside(self.SettingsPanel, p))
+    end
+    table.insert(self._cleanup, MakeDraggable(main, main, canDragMenu, function()
         if self._saveMainPos then captureMainPos() end
-    end))
+    end, canStartMainDrag))
 
     -- arrastar o mini menu (pela alça da esquerda OU pela área do relógio: nunca fica preso fora da tela)
     local function onMiniDragEnd()
@@ -3739,7 +3729,7 @@ function SwatUI:CreateWindow(title, size)
             if dragging and start and startPos and (input.UserInputType == Enum.UserInputType.MouseMovement
                 or input.UserInputType == Enum.UserInputType.Touch) then
                 local d = input.Position - start
-                SetCenterPos(main, startPos.X + d.X, startPos.Y + d.Y)
+                SetCenterRaw(main, startPos.X + d.X, startPos.Y + d.Y)
             end
         end))
         table.insert(dragBarConns, UserInputService.InputEnded:Connect(function(input)
@@ -3747,6 +3737,7 @@ function SwatUI:CreateWindow(title, size)
                 or input.UserInputType == Enum.UserInputType.Touch then
                 dragging = false
                 Tween(dragBar, 0.15, { BackgroundTransparency = 0.95 })
+                SettleFrame(main)
                 if self._saveMainPos then captureMainPos() end
             end
         end))
