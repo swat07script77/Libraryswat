@@ -1,11 +1,9 @@
 --[[
-    SwatUI Library v14 (FINAL)
-    - Cores vibrantes + contraste melhorado ✅
-    - Fix: Settings panel agora atualiza cor corretamente ✅
-    - Toggle: borda accent + centro dark + bola maior ao segurar ✅
-    - Slider: bola maior + transparente ao segurar ✅
-    - Save Mini Menu Position ✅
-    - Save Main Menu Position ✅
+    SwatUI Library v15
+    - Fix: interface não some mais (jogo travando / morrer / respawn / fechar-abrir rápido)
+    - Novo: escala adaptativa (menu principal, mini menu, configurações e confirmação)
+    - Fix: "Save Main/Mini Menu Position" desligado => principal no CENTRO, mini no TOPO
+    - Posições salvas agora em fração da tela (não quebram em telas diferentes)
 ]]
 
 local SwatUI = {}
@@ -1738,29 +1736,101 @@ end
 local function IsTouchDevice() return UserInputService.TouchEnabled end
 
 -- ============================================================
--- DRAG HELPERS
+-- v15: POSIÇÃO / ESCALA ADAPTATIVA / PARENT SEGURO
 -- ============================================================
-local function MakeDraggable(frame)
-    local dragging, dragStart, startPos
-    frame.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true; dragStart = input.Position; startPos = frame.Position
+-- Todas as posições de janela são guardadas como FRAÇÃO da tela (scale puro),
+-- assim o UIScale não bagunça os offsets.
+local function SetCenterPos(frame, cx, cy)
+    local vp = GetViewport()
+    if vp.X < 1 or vp.Y < 1 then return end
+    local half = frame.AbsoluteSize * 0.5
+    if half.X * 2 > vp.X then cx = vp.X * 0.5 else cx = math.clamp(cx, half.X, vp.X - half.X) end
+    if half.Y * 2 > vp.Y then cy = vp.Y * 0.5 else cy = math.clamp(cy, half.Y, vp.Y - half.Y) end
+    frame.Position = UDim2.fromScale(cx / vp.X, cy / vp.Y)
+end
+
+local function GetCenterFrac(frame)
+    local vp = GetViewport()
+    local c = frame.AbsolutePosition + frame.AbsoluteSize * 0.5
+    return { X = c.X / vp.X, Y = c.Y / vp.Y }
+end
+
+-- mantém o frame (de tamanho w x h já escalado por s) dentro da tela
+local function ClampFramePos(frame, w, h, s)
+    local vp = GetViewport()
+    if vp.X < 1 or vp.Y < 1 then return end
+    local p = frame.Position
+    local cx, cy = p.X.Scale * vp.X, p.Y.Scale * vp.Y
+    local hx, hy = w * s * 0.5, h * s * 0.5
+    if hx * 2 > vp.X then cx = vp.X * 0.5 else cx = math.clamp(cx, hx, vp.X - hx) end
+    if hy * 2 > vp.Y then cy = vp.Y * 0.5 else cy = math.clamp(cy, hy, vp.Y - hy) end
+    frame.Position = UDim2.fromScale(cx / vp.X, cy / vp.Y)
+end
+
+-- escala: cresce um pouco em telas grandes e SEMPRE encolhe se não couber na tela
+local function ComputeAdaptiveScale(w, h, maxGrow)
+    local vp = GetViewport()
+    local grow = math.clamp(math.min(vp.X / 1600, vp.Y / 900), 1, maxGrow or 1.5)
+    local fit = math.min((vp.X - 16) / math.max(w, 1), (vp.Y - 16) / math.max(h, 1))
+    return math.clamp(math.min(grow, fit), 0.4, 1.6)
+end
+
+local function ProtectGui(gui)
+    pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+    pcall(function() if protectgui then protectgui(gui) end end)
+end
+
+-- tenta gethui -> CoreGui -> PlayerGui
+local function MountGui(gui)
+    ProtectGui(gui)
+    local candidates = {}
+    pcall(function()
+        if gethui then
+            local h = gethui()
+            if h then table.insert(candidates, h) end
         end
     end)
-    frame.InputChanged:Connect(function(input)
+    pcall(function() table.insert(candidates, game:GetService("CoreGui")) end)
+    local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then table.insert(candidates, pg) end
+    for _, parent in ipairs(candidates) do
+        local ok = pcall(function() gui.Parent = parent end)
+        if ok and gui.Parent == parent then return parent end
+    end
+    local pg2 = LocalPlayer and LocalPlayer:WaitForChild("PlayerGui", 10)
+    if pg2 then pcall(function() gui.Parent = pg2 end) end
+    return gui.Parent
+end
+
+-- ============================================================
+-- DRAG HELPERS
+-- ============================================================
+local function MakeDraggable(frame, onEnd)
+    local dragging, dragStart, startCenter = false, nil, nil
+    local c1 = frame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startCenter = frame.AbsolutePosition + frame.AbsoluteSize * 0.5
+        end
+    end)
+    local c2 = UserInputService.InputChanged:Connect(function(input)
         if not dragging then return end
         if input.UserInputType == Enum.UserInputType.MouseMovement
             or input.UserInputType == Enum.UserInputType.Touch then
             local d = input.Position - dragStart
-            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-                                       startPos.Y.Scale, startPos.Y.Offset + d.Y)
+            SetCenterPos(frame, startCenter.X + d.X, startCenter.Y + d.Y)
         end
     end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
+    local c3 = UserInputService.InputEnded:Connect(function(input)
+        if (input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch) and dragging then
+            dragging = false
+            if onEnd then task.spawn(onEnd) end
+        end
     end)
+    return function() c1:Disconnect(); c2:Disconnect(); c3:Disconnect() end
 end
 
 local function TrackDrag(button, onDrag)
@@ -1814,8 +1884,8 @@ local function AddButtonGlow(button, accentColor)
         if not active then return end
         local absPos = button.AbsolutePosition
         local absSize = button.AbsoluteSize
-        glow.Position = UDim2.new(0, math.clamp(x - absPos.X, 0, absSize.X),
-                                    0, math.clamp(y - absPos.Y, 0, absSize.Y))
+        glow.Position = UDim2.fromScale(math.clamp((x - absPos.X) / math.max(absSize.X, 1), 0, 1),
+                                        math.clamp((y - absPos.Y) / math.max(absSize.Y, 1), 0, 1))
     end
 
     button.InputBegan:Connect(function(input)
@@ -1943,32 +2013,31 @@ function SwatUI:CreateWindow(title, size)
     self.DefaultSize = defaultSize
 
     local gui = Create("ScreenGui", {
-        Name = "SwatUI", ResetOnSpawn = false,
+        Name = HttpService:GenerateGUID(false), ResetOnSpawn = false,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
         IgnoreGuiInset = true, DisplayOrder = 2147483647,
     })
-    local coreGui = game:GetService("CoreGui")
-    local ok = pcall(function() gui.Parent = coreGui end)
-    if not ok then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+    MountGui(gui)
     self.ScreenGui = gui
 
     local overlayGui = Create("ScreenGui", {
-        Name = "SwatUI_Overlay", IgnoreGuiInset = true, ResetOnSpawn = false,
+        Name = HttpService:GenerateGUID(false), IgnoreGuiInset = true, ResetOnSpawn = false,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 2147483647,
     })
-    local ok2 = pcall(function() overlayGui.Parent = coreGui end)
-    if not ok2 then overlayGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+    MountGui(overlayGui)
     self.OverlayGui = overlayGui
 
     local main = Create("Frame", {
         Name = "Main", Size = defaultSize,
-        Position = UDim2.new(0.5, -defaultSize.X.Offset / 2, 0.5, -defaultSize.Y.Offset / 2),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
         BackgroundColor3 = Theme.Background, BorderSizePixel = 0,
         Active = true, ClipsDescendants = false,
     }, { Corner(16), Stroke(Theme.AccentDark, 1.5) })
     main.Parent = gui
     self.MainFrame = main
-    MakeDraggable(main)
+    local mainScale = Create("UIScale", { Name = "SwatAutoScale", Scale = 1 })
+    mainScale.Parent = main
 
     local titleBar = Create("Frame", {
         Name = "TitleBar", Size = UDim2.new(1, 0, 0, 44),
@@ -2085,12 +2154,15 @@ function SwatUI:CreateWindow(title, size)
 
     -- ============ MINI BAR ============
     local miniBar = Create("Frame", {
-        Size = UDim2.new(0, 0, 0, 44), Position = UDim2.new(0.5, 0, 0, 10),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Size = UDim2.new(0, 0, 0, 44), Position = UDim2.fromScale(0.5, 0.05),
         BackgroundColor3 = Theme.Background, BackgroundTransparency = 0.05,
         BorderSizePixel = 0, Visible = false, ZIndex = 5,
     }, { Corner(22), Stroke(Theme.AccentDark, 1.5) })
     miniBar.Parent = gui
     self.MinimizedFrame = miniBar
+    local miniScale = Create("UIScale", { Name = "SwatAutoScale", Scale = 1 })
+    miniScale.Parent = miniBar
 
     Create("Frame", {
         Size = UDim2.new(1, -28, 0, 2), Position = UDim2.new(0, 14, 0, 0),
@@ -2098,7 +2170,7 @@ function SwatUI:CreateWindow(title, size)
     }, { Corner(2), Gradient(Theme.AccentDark, Theme.Accent, 0) }).Parent = miniBar
 
     local dragArea = Create("TextButton", {
-        Size = UDim2.new(0.22, 0, 1, 0),
+        Size = UDim2.new(0.18, 0, 1, 0),
         BackgroundColor3 = Theme.Panel, BackgroundTransparency = 0.4,
         Text = "", BorderSizePixel = 0, AutoButtonColor = false, ZIndex = 6,
     }, { Corner(22) })
@@ -2110,15 +2182,15 @@ function SwatUI:CreateWindow(title, size)
         TextSize = 16, Font = Enum.Font.GothamBold, ZIndex = 8 }).Parent = dragArea
 
     local centerBtn = Create("TextButton", {
-        Size = UDim2.new(0.56, 0, 1, 0), Position = UDim2.new(0.22, 0, 0, 0),
-        BackgroundTransparency = 1, Text = self.Title,
+        Size = UDim2.new(0.5, 0, 1, 0), Position = UDim2.new(0.18, 0, 0, 0),
+        BackgroundTransparency = 1, Text = self.Title, TextTruncate = Enum.TextTruncate.AtEnd,
         TextColor3 = Theme.Text, TextSize = 12, Font = Theme.TitleFont,
         AutoButtonColor = false, ZIndex = 6,
     })
     centerBtn.Parent = miniBar
 
     local clockArea = Create("Frame", {
-        Size = UDim2.new(0.22, 0, 1, 0), Position = UDim2.new(0.78, 0, 0, 0),
+        Size = UDim2.new(0.32, 0, 1, 0), Position = UDim2.new(0.68, 0, 0, 0),
         BackgroundColor3 = Theme.Panel, BackgroundTransparency = 0.4,
         BorderSizePixel = 0, ZIndex = 6,
     }, { Corner(22) })
@@ -2175,121 +2247,154 @@ function SwatUI:CreateWindow(title, size)
     -- ============================================================
     self._saveMiniPos = saveData["SaveMiniPos"] or false
     self._saveMainPos = saveData["SaveMainPos"] or false
+    self._alive = true            -- só vira false quando o usuário fecha o menu de verdade
+    self._cleanup = {}
+    self._lastStateChange = os.clock()
+
+    local MINI_HEIGHT = 44
+    local MINI_TOP_MARGIN = 12
+    local MINI_WIDTH = isTouch and 250 or 280
+
+    -- posição padrão do mini menu: TOPO, centralizado
+    local function defaultMiniPos()
+        local vp = GetViewport()
+        return UDim2.fromScale(0.5, (MINI_TOP_MARGIN + (MINI_HEIGHT * miniScale.Scale) / 2) / math.max(vp.Y, 1))
+    end
 
     local function captureMainPos()
-        saveData["MainPos"] = {
-            XScale = main.Position.X.Scale, XOffset = main.Position.X.Offset,
-            YScale = main.Position.Y.Scale, YOffset = main.Position.Y.Offset,
-        }
+        if not main.Visible or main.AbsoluteSize.X < 10 then return end
+        saveData["MainPosF"] = GetCenterFrac(main)
         persist()
     end
 
     local function captureMiniPos()
-        saveData["MiniPos"] = {
-            XScale = miniBar.Position.X.Scale, XOffset = miniBar.Position.X.Offset,
-            YScale = miniBar.Position.Y.Scale, YOffset = miniBar.Position.Y.Offset,
-        }
+        if not miniBar.Visible or miniBar.AbsoluteSize.X < 10 then return end
+        saveData["MiniPosF"] = GetCenterFrac(miniBar)
         persist()
     end
 
-    if self._saveMainPos and saveData["MainPos"] then
-        local p = saveData["MainPos"]
-        main.Position = UDim2.new(p.XScale, p.XOffset, p.YScale, p.YOffset)
+    -- Onde cada janela abre: SALVO só se o toggle estiver ligado; senão grande=centro, mini=topo
+    local function mainTargetPos()
+        local p = self._saveMainPos and saveData["MainPosF"]
+        if p then return UDim2.fromScale(p.X, p.Y) end
+        return UDim2.fromScale(0.5, 0.5)
     end
-    if self._saveMiniPos and saveData["MiniPos"] then
-        local p = saveData["MiniPos"]
-        miniBar.Position = UDim2.new(p.XScale, p.XOffset, p.YScale, p.YOffset)
+    local function miniTargetPos()
+        local p = self._saveMiniPos and saveData["MiniPosF"]
+        if p then return UDim2.fromScale(p.X, p.Y) end
+        return defaultMiniPos()
+    end
+
+    if self._saveMainPos and saveData["MainPosF"] then main.Position = mainTargetPos() end
+    if self._saveMiniPos and saveData["MiniPosF"] then miniBar.Position = miniTargetPos() end
+
+    -- arrastar o menu grande (salva ao soltar, só se o toggle estiver ligado)
+    table.insert(self._cleanup, MakeDraggable(main, function()
+        if self._saveMainPos then captureMainPos() end
+    end))
+
+    -- arrastar o mini menu
+    local draggingMini, miniStartMouse, miniStartCenter = false, nil, nil
+    dragArea.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            draggingMini = true
+            miniStartMouse = input.Position
+            miniStartCenter = miniBar.AbsolutePosition + miniBar.AbsoluteSize * 0.5
+        end
+    end)
+    table.insert(self._cleanup, UserInputService.InputChanged:Connect(function(input)
+        if draggingMini and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - miniStartMouse
+            SetCenterPos(miniBar, miniStartCenter.X + d.X, miniStartCenter.Y + d.Y)
+        end
+    end))
+    table.insert(self._cleanup, UserInputService.InputEnded:Connect(function(input)
+        if draggingMini and (input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            draggingMini = false
+            if self._saveMiniPos then captureMiniPos() end
+        end
+    end))
+
+    -- ------------------------------------------------------------
+    -- ESTADOS COM TOKEN: um callback atrasado NUNCA esconde algo
+    -- depois que o estado mudou (era isso que sumia a UI com lag).
+    -- ------------------------------------------------------------
+    local stateToken = 0
+    local function nextToken()
+        stateToken = stateToken + 1
+        self._lastStateChange = os.clock()
+        return stateToken
+    end
+
+    local function hideMiniAnim(tok)
+        if not miniBar.Visible then return end
+        local tw = TweenService:Create(miniBar, TweenInfo.new(0.22, Enum.EasingStyle.Sine), {
+            Size = UDim2.new(0, 0, 0, MINI_HEIGHT), BackgroundTransparency = 1,
+        })
+        tw:Play()
+        tw.Completed:Connect(function()
+            if tok == stateToken then miniBar.Visible = false end
+        end)
+    end
+
+    local function showMiniAnim()
+        miniBar.Size = UDim2.new(0, 0, 0, MINI_HEIGHT)
+        miniBar.Position = miniTargetPos()
+        miniBar.BackgroundTransparency = 1
+        miniBar.Visible = true
+        self:_UpdateAdaptive()
+        TweenService:Create(miniBar, TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, MINI_WIDTH, 0, MINI_HEIGHT), BackgroundTransparency = 0.05,
+        }):Play()
+        startClock()
+    end
+
+    local function openMainAnim(tok)
+        main.Position = mainTargetPos()
+        main.Size = UDim2.new(0, 0, 0, 0)
+        main.BackgroundTransparency = 1
+        main.Visible = true
+        self:_UpdateAdaptive()
+        local tw = TweenService:Create(main, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            BackgroundTransparency = self.CurrentBgTransparency or 0,
+            Size = self.Size,
+        })
+        tw:Play()
+        tw.Completed:Connect(function()
+            if tok ~= stateToken then return end
+            main.Size = self.Size
+            self:SetBackgroundTransparency((self.CurrentBgTransparency or 0) * 100)
+        end)
     end
 
     local function restoreWindow()
         if not self.IsMinimized then return end
-        self.IsMinimized = false
-
+        local tok = nextToken()
         if self._saveMiniPos then captureMiniPos() end
-
-        TweenService:Create(miniBar, TweenInfo.new(0.28, Enum.EasingStyle.Sine), {
-            Size = UDim2.new(0, 0, 0, 44), Position = UDim2.new(0.5, 0, 0, 10), BackgroundTransparency = 1,
-        }):Play()
-        task.delay(0.3, function()
-            miniBar.Visible = false
-            miniBar.Size = UDim2.new(0, 0, 0, 44)
-            miniBar.BackgroundTransparency = 0.05
-        end)
-        main.Visible = true
-        main.Size = UDim2.new(0, 0, 0, 0)
-        main.Position = UDim2.new(0.5, 0, 0.5, 0)
-        main.BackgroundTransparency = 1
-        local bgT = self.CurrentBgTransparency or 0
-
-        local targetPos
-        if self._saveMainPos and saveData["MainPos"] then
-            local p = saveData["MainPos"]
-            targetPos = UDim2.new(p.XScale, p.XOffset, p.YScale, p.YOffset)
-        else
-            targetPos = self.OriginalPosition or UDim2.new(0.5, -self.Size.X.Offset/2, 0.5, -self.Size.Y.Offset/2)
-        end
-
-        local tween = TweenService:Create(main, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-            BackgroundTransparency = bgT,
-            Size = self.Size,
-            Position = targetPos,
-        })
-        tween:Play()
-        tween.Completed:Connect(function()
-            self:SetBackgroundTransparency((self.CurrentBgTransparency or 0) * 100)
-        end)
+        self.IsMinimized = false
+        self.MenuHidden = false
+        hideMiniAnim(tok)
+        openMainAnim(tok)
     end
     centerBtn.MouseButton1Click:Connect(restoreWindow)
 
-    local draggingMini, dragStartPos, startMouse = false, nil, nil
-    dragArea.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            draggingMini = true; dragStartPos = miniBar.Position; startMouse = input.Position
-        end
-    end)
-    UserInputService.InputChanged:Connect(function(input)
-        if draggingMini and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - startMouse
-            miniBar.Position = UDim2.new(dragStartPos.X.Scale, dragStartPos.X.Offset + delta.X,
-                                          dragStartPos.Y.Scale, dragStartPos.Y.Offset + delta.Y)
-        end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then draggingMini = false end
-    end)
-
     local function minimizeWindow()
         if self.IsMinimized then return end
-        self.IsMinimized = true
-
-        self.OriginalPosition = main.Position
+        local tok = nextToken()
         if self._saveMainPos then captureMainPos() end
-
-        local hideMain = TweenService:Create(main, TweenInfo.new(0.3, Enum.EasingStyle.Sine), {
-            BackgroundTransparency = 1, Size = UDim2.new(0, 0, 0, 0), Position = UDim2.new(0.5, 0, 0.5, 0),
+        self.IsMinimized = true
+        self.MenuHidden = false
+        local tw = TweenService:Create(main, TweenInfo.new(0.3, Enum.EasingStyle.Sine), {
+            BackgroundTransparency = 1, Size = UDim2.new(0, 0, 0, 0),
         })
-        hideMain:Play()
-        hideMain.Completed:Connect(function()
+        tw:Play()
+        tw.Completed:Connect(function()
+            if tok ~= stateToken then return end
             main.Visible = false
-            local barWidth = isTouch and 240 or 260
-            miniBar.Size = UDim2.new(0, 0, 0, 44)
-
-            if self._saveMiniPos and saveData["MiniPos"] then
-                local p = saveData["MiniPos"]
-                miniBar.Position = UDim2.new(p.XScale, p.XOffset, p.YScale, p.YOffset)
-            else
-                miniBar.Position = UDim2.new(0.5, -barWidth/2, 0, 10)
-            end
-
-            miniBar.BackgroundTransparency = 1
-            miniBar.Visible = true
-            TweenService:Create(miniBar, TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-                Size = UDim2.new(0, barWidth, 0, 44), BackgroundTransparency = 0.05,
-            }):Play()
-            startClock()
+            showMiniAnim()
         end)
     end
     minBtn.MouseButton1Click:Connect(function()
@@ -2298,6 +2403,18 @@ function SwatUI:CreateWindow(title, size)
 
     self.RestoreWindow = restoreWindow
     self.MinimizeWindow = minimizeWindow
+
+    function self:Destroy()
+        if not self._alive then return end
+        self._alive = false
+        for _, c in ipairs(self._cleanup) do
+            pcall(function()
+                if typeof(c) == "function" then c() else c:Disconnect() end
+            end)
+        end
+        pcall(function() gui:Destroy() end)
+        pcall(function() overlayGui:Destroy() end)
+    end
 
     -- ============ CONFIRM DIALOG ============
     local darkOverlay = Create("Frame", {
@@ -2314,10 +2431,13 @@ function SwatUI:CreateWindow(title, size)
     blockButton.Parent = darkOverlay
 
     local confirmFrame = Create("Frame", {
-        Size = UDim2.new(0, 340, 0, 170), Position = UDim2.new(0.5, -170, 0.5, -85),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Size = UDim2.new(0, 340, 0, 170), Position = UDim2.new(0.5, 0, 0.5, 0),
         BackgroundColor3 = Theme.Background, BorderSizePixel = 0, Visible = false, ZIndex = 20,
     }, { Corner(16), Stroke(Theme.AccentDark, 1.5) })
     confirmFrame.Parent = overlayGui
+    local confirmScale = Create("UIScale", { Name = "SwatAutoScale", Scale = 1 })
+    confirmScale.Parent = confirmFrame
 
     Create("Frame", { Size = UDim2.new(1, -32, 0, 2), Position = UDim2.new(0, 16, 0, 0),
         BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, ZIndex = 21,
@@ -2375,7 +2495,7 @@ function SwatUI:CreateWindow(title, size)
         confirmFrame.BackgroundTransparency = 1
         TweenService:Create(confirmFrame, TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
             Size = UDim2.new(0, 340, 0, 170),
-            Position = UDim2.new(0.5, -170, 0.5, -85),
+            Position = UDim2.new(0.5, 0, 0.5, 0),
             BackgroundTransparency = 0,
         }):Play()
     end
@@ -2389,7 +2509,7 @@ function SwatUI:CreateWindow(title, size)
         shrink.Completed:Connect(function()
             blockButton.Visible = false; darkOverlay.Visible = false; confirmFrame.Visible = false
             confirmFrame.Size = UDim2.new(0, 340, 0, 170)
-            confirmFrame.Position = UDim2.new(0.5, -170, 0.5, -85)
+            confirmFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
             confirmFrame.BackgroundTransparency = 0
             if cb then cb() end
         end)
@@ -2403,10 +2523,10 @@ function SwatUI:CreateWindow(title, size)
         if not confirmActive then return end
         hideConfirmDialog(function()
             local closeMain = TweenService:Create(main, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
-                Size = UDim2.new(0, 0, 0, 0), Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundTransparency = 1,
+                Size = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 1,
             })
             closeMain:Play()
-            closeMain.Completed:Connect(function() gui:Destroy() overlayGui:Destroy() end)
+            closeMain.Completed:Connect(function() self:Destroy() end)
         end)
     end)
     closeBtn.MouseButton1Click:Connect(function()
@@ -2416,6 +2536,113 @@ function SwatUI:CreateWindow(title, size)
     self.Gui = gui
     self.Main = main
     self.IsTouch = isTouch
+
+    -- ============================================================
+    -- v15: ESCALA ADAPTATIVA (principal, mini menu, configurações, confirmação)
+    -- ============================================================
+    function self:_UpdateAdaptive()
+        if not self._alive then return end
+        local vp = GetViewport()
+        if vp.X < 1 or vp.Y < 1 then return end
+        local w, h = self.Size.X.Offset, self.Size.Y.Offset
+        local sMain = self._autoResizeOn and 1 or ComputeAdaptiveScale(w, h, 1.5)
+        local sMini = ComputeAdaptiveScale(MINI_WIDTH, MINI_HEIGHT, 1.3)
+        mainScale.Scale = sMain
+        miniScale.Scale = sMini
+        confirmScale.Scale = ComputeAdaptiveScale(340, 170, 1.3)
+        ClampFramePos(main, w, h, sMain)
+        if self._saveMiniPos and saveData["MiniPosF"] then
+            ClampFramePos(miniBar, MINI_WIDTH, MINI_HEIGHT, sMini)
+        else
+            miniBar.Position = defaultMiniPos()
+        end
+        if self._LayoutSettings then self._LayoutSettings() end
+    end
+
+    local camConn
+    local function bindCamera()
+        if camConn then camConn:Disconnect(); camConn = nil end
+        local cam = workspace.CurrentCamera
+        if cam then
+            camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+                if self._autoResizeOn and self._DoAutoResize then self._DoAutoResize() end
+                self:_UpdateAdaptive()
+            end)
+        end
+    end
+    bindCamera()
+    table.insert(self._cleanup, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+        bindCamera()
+        self:_UpdateAdaptive()
+    end))
+    table.insert(self._cleanup, function() if camConn then camConn:Disconnect() end end)
+    self:_UpdateAdaptive()
+
+    -- ============================================================
+    -- v15: ANTI-SUMIÇO (respawn, jogo travando, GUI desparentada)
+    -- ============================================================
+    local function remount()
+        if not self._alive or self._lost then return end
+        for _, g in ipairs({ gui, overlayGui }) do
+            if g.Parent == nil then MountGui(g) end
+            if g.Parent == nil then
+                -- o jogo deu :Destroy() no ScreenGui: não dá pra reparentar
+                self._lost = true
+                warn("[SwatUI] A interface foi destruída pelo jogo (Destroy) e não pode ser recuperada. Execute o script de novo.")
+                if self.OnLost then task.spawn(self.OnLost) end
+                return
+            end
+            if g.Enabled == false then g.Enabled = true end
+        end
+    end
+
+    -- rede de segurança: se passou >1.2s da última troca de estado e o que deveria estar visível não está, corrige
+    local function ensureVisibleState()
+        if not self._alive or self.MenuHidden then return end
+        if os.clock() - (self._lastStateChange or 0) < 1.2 then return end
+        if self.IsMinimized then
+            if main.Visible then main.Visible = false end
+            if not miniBar.Visible or miniBar.Size.X.Offset < 10 then
+                miniBar.Size = UDim2.new(0, MINI_WIDTH, 0, MINI_HEIGHT)
+                miniBar.BackgroundTransparency = 0.05
+                miniBar.Position = miniTargetPos()
+                miniBar.Visible = true
+                startClock()
+            end
+            if miniBar.Visible and miniBar.BackgroundTransparency > 0.5 then
+                miniBar.BackgroundTransparency = 0.05
+            end
+        else
+            if miniBar.Visible then miniBar.Visible = false end
+            if not main.Visible then main.Visible = true end
+            if main.Size ~= self.Size then
+                main.Size = self.Size
+                self:SetBackgroundTransparency((self.CurrentBgTransparency or 0) * 100)
+            end
+        end
+    end
+
+    for _, g in ipairs({ gui, overlayGui }) do
+        table.insert(self._cleanup, g.AncestryChanged:Connect(function(_, parent)
+            if parent == nil and self._alive then task.defer(remount) end
+        end))
+    end
+    if LocalPlayer then
+        table.insert(self._cleanup, LocalPlayer.CharacterAdded:Connect(function()
+            task.defer(function() remount(); self:_UpdateAdaptive() end)
+        end))
+        table.insert(self._cleanup, LocalPlayer.CharacterRemoving:Connect(function()
+            task.defer(remount)
+        end))
+    end
+    task.spawn(function()
+        while self._alive and not self._lost do
+            task.wait(0.5)
+            if not self._alive then break end
+            pcall(remount)
+            pcall(ensureVisibleState)
+        end
+    end)
 
     -- ============================================================
     -- COLOR THEMES — cores mais fortes
@@ -2761,32 +2988,32 @@ function SwatUI:CreateWindow(title, size)
     -- HIDE / SHOW
     -- ============================================================
     function self:SetMenuHidden(hidden)
+        hidden = hidden and true or false
+        if hidden == self.MenuHidden then return end
+        local tok = nextToken()
         self.MenuHidden = hidden
         if hidden then
-            Tween(main, 0.25, {
-                Size = UDim2.new(0, 0, 0, 0),
-                Position = UDim2.new(0.5, 0, 0.5, 0),
-                BackgroundTransparency = 1,
-            })
-            task.delay(0.28, function()
-                main.Visible = false
-                miniBar.Visible = false
-            end)
+            self._hiddenWhileMinimized = self.IsMinimized
+            if miniBar.Visible then
+                local tw = TweenService:Create(miniBar, TweenInfo.new(0.2, Enum.EasingStyle.Sine), {
+                    Size = UDim2.new(0, 0, 0, MINI_HEIGHT), BackgroundTransparency = 1,
+                })
+                tw:Play()
+                tw.Completed:Connect(function() if tok == stateToken then miniBar.Visible = false end end)
+            end
+            if main.Visible then
+                local tw = TweenService:Create(main, TweenInfo.new(0.25, Enum.EasingStyle.Sine), {
+                    Size = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 1,
+                })
+                tw:Play()
+                tw.Completed:Connect(function() if tok == stateToken then main.Visible = false end end)
+            end
         else
-            main.Visible = true
-            main.Size = UDim2.new(0, 0, 0, 0)
-            main.Position = UDim2.new(0.5, 0, 0.5, 0)
-            main.BackgroundTransparency = 1
-            local bgT = self.CurrentBgTransparency or 0
-            local t = TweenService:Create(main, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-                BackgroundTransparency = bgT,
-                Size = self.Size,
-                Position = self.OriginalPosition or UDim2.new(0.5, -self.Size.X.Offset/2, 0.5, -self.Size.Y.Offset/2),
-            })
-            t:Play()
-            t.Completed:Connect(function()
-                self:SetBackgroundTransparency((self.CurrentBgTransparency or 0) * 100)
-            end)
+            if self._hiddenWhileMinimized then
+                showMiniAnim()
+            else
+                openMainAnim(tok)
+            end
         end
     end
     function self:SetToggleKey(keyName)
@@ -2800,6 +3027,7 @@ function SwatUI:CreateWindow(title, size)
     UserInputService.InputBegan:Connect(function(input, processed)
         if processed then return end
         if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+        if not self._alive then return end
         if not self.ToggleKey or self.ToggleKey == "None" then return end
         if input.KeyCode.Name == self.ToggleKey then
             self:SetMenuHidden(not self.MenuHidden)
@@ -3163,15 +3391,25 @@ function SwatUI:CreateWindow(title, size)
     table.sort(fontNames)
 
     local settingsOpen = false
+    local function layoutSettings()
+        local mw, mh = self.Size.X.Offset, self.Size.Y.Offset
+        PANEL_WIDTH  = math.max(150, math.min(250, mw - 16))
+        PANEL_HEIGHT = math.max(140, math.min(520, mh - 58))
+        settingsPanel.Position = UDim2.new(1, -(PANEL_WIDTH + 8), 0, 50)
+        if settingsOpen then settingsPanel.Size = UDim2.new(0, PANEL_WIDTH, 0, PANEL_HEIGHT) end
+    end
+    self._LayoutSettings = layoutSettings
+    layoutSettings()
     local function toggleSettings(state)
         settingsOpen = (state == nil) and (not settingsOpen) or state
         if settingsOpen then
+            layoutSettings()
             settingsPanel.Visible = true
             settingsPanel.Size = UDim2.new(0, PANEL_WIDTH, 0, 0)
             Tween(settingsPanel, 0.22, { Size = UDim2.new(0, PANEL_WIDTH, 0, PANEL_HEIGHT) })
         else
             Tween(settingsPanel, 0.18, { Size = UDim2.new(0, PANEL_WIDTH, 0, 0) })
-            task.delay(0.19, function() settingsPanel.Visible = false end)
+            task.delay(0.19, function() if not settingsOpen then settingsPanel.Visible = false end end)
         end
     end
     gearBtn.MouseButton1Click:Connect(function() toggleSettings() end)
@@ -3251,7 +3489,7 @@ function SwatUI:CreateWindow(title, size)
         saveData["SaveMiniPos"] = v
         persist()
         if v and miniBar and miniBar.Visible then captureMiniPos() end
-        if not v then saveData["MiniPos"] = nil; persist() end
+        if not v then saveData["MiniPosF"] = nil; saveData["MiniPos"] = nil; persist() end
     end)
 
     panelToggle("Save Main Menu Position", self._saveMainPos, function(v)
@@ -3259,23 +3497,26 @@ function SwatUI:CreateWindow(title, size)
         saveData["SaveMainPos"] = v
         persist()
         if v then captureMainPos() end
-        if not v then saveData["MainPos"] = nil; persist() end
+        if not v then saveData["MainPosF"] = nil; saveData["MainPos"] = nil; persist() end
     end)
 
     local autoResize = saveData["AutoResize"] or false
+    self._autoResizeOn = autoResize
     local autoResizeConn
     local function doAutoResize()
         local cam = workspace.CurrentCamera
         if not cam then return end
         local vp = cam.ViewportSize
-        local w = math.clamp(vp.X * 0.85, 400, vp.X - 20)
-        local h = math.clamp(vp.Y * 0.85, 300, vp.Y - 20)
+        local w = math.min(math.max(vp.X * 0.85, 400), vp.X - 20)
+        local h = math.min(math.max(vp.Y * 0.85, 300), vp.Y - 20)
         self.Size = UDim2.new(0, w, 0, h)
         main.Size = self.Size
-        main.Position = UDim2.new(0.5, -w/2, 0.5, -h/2)
+        main.Position = mainTargetPos()
+        self:_UpdateAdaptive()
     end
+    self._DoAutoResize = doAutoResize
     local function setAutoResize(v)
-        autoResize = v; saveData["AutoResize"] = v; persist()
+        autoResize = v; self._autoResizeOn = v; saveData["AutoResize"] = v; persist()
         if v then
             doAutoResize()
             if not autoResizeConn then
@@ -3287,7 +3528,8 @@ function SwatUI:CreateWindow(title, size)
             if autoResizeConn then autoResizeConn:Disconnect(); autoResizeConn = nil end
             self.Size = self.DefaultSize
             main.Size = self.DefaultSize
-            main.Position = UDim2.new(0.5, -self.DefaultSize.X.Offset/2, 0.5, -self.DefaultSize.Y.Offset/2)
+            main.Position = mainTargetPos()
+            self:_UpdateAdaptive()
         end
     end
     panelToggle("Auto Resize (85%)", autoResize, setAutoResize)
@@ -3313,21 +3555,30 @@ function SwatUI:CreateWindow(title, size)
             ImageColor3 = Theme.TextMuted, ZIndex = 30,
         })
         resizeHandle.Parent = main
-        local dragging, start, startSize = false, nil, nil
+        local dragging, start, startSize, startCenter = false, nil, nil, nil
         table.insert(resizeConns, resizeHandle.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
                 dragging = true; start = input.Position; startSize = main.AbsoluteSize
+                startCenter = main.AbsolutePosition + main.AbsoluteSize * 0.5
             end
         end))
         table.insert(resizeConns, UserInputService.InputChanged:Connect(function(input)
             if dragging and start and startSize and (input.UserInputType == Enum.UserInputType.MouseMovement
                 or input.UserInputType == Enum.UserInputType.Touch) then
                 local d = input.Position - start
-                local w = math.clamp(startSize.X + d.X, MIN_R.X, MAX_R.X)
-                local h = math.clamp(startSize.Y + d.Y, MIN_R.Y, MAX_R.Y)
+                local sc = mainScale.Scale
+                local vpR = GetViewport()
+                local maxW = math.min(MAX_R.X, (vpR.X - 16) / sc)
+                local maxH = math.min(MAX_R.Y, (vpR.Y - 16) / sc)
+                local w = math.clamp((startSize.X + d.X) / sc, math.min(MIN_R.X, maxW), maxW)
+                local h = math.clamp((startSize.Y + d.Y) / sc, math.min(MIN_R.Y, maxH), maxH)
                 self.Size = UDim2.new(0, w, 0, h)
                 main.Size = self.Size
+                -- mantém o canto superior esquerdo parado (como era antes)
+                SetCenterPos(main, startCenter.X + (w * sc - startSize.X) / 2,
+                                   startCenter.Y + (h * sc - startSize.Y) / 2)
+                if self._LayoutSettings then self._LayoutSettings() end
             end
         end))
         table.insert(resizeConns, UserInputService.InputEnded:Connect(function(input)
@@ -3341,7 +3592,8 @@ function SwatUI:CreateWindow(title, size)
             destroyResize()
             self.Size = self.DefaultSize
             main.Size = self.DefaultSize
-            main.Position = UDim2.new(0.5, -self.DefaultSize.X.Offset/2, 0.5, -self.DefaultSize.Y.Offset/2)
+            main.Position = mainTargetPos()
+            self:_UpdateAdaptive()
         end
     end
     panelToggle("Resize", resizeActive, setResize)
@@ -3369,7 +3621,7 @@ function SwatUI:CreateWindow(title, size)
         table.insert(dragBarConns, dragBar.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
-                dragging = true; start = input.Position; startPos = main.Position
+                dragging = true; start = input.Position; startPos = main.AbsolutePosition + main.AbsoluteSize * 0.5
                 Tween(dragBar, 0.15, { BackgroundTransparency = 0.2 })
             end
         end))
@@ -3377,8 +3629,7 @@ function SwatUI:CreateWindow(title, size)
             if dragging and start and startPos and (input.UserInputType == Enum.UserInputType.MouseMovement
                 or input.UserInputType == Enum.UserInputType.Touch) then
                 local d = input.Position - start
-                main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-                                          startPos.Y.Scale, startPos.Y.Offset + d.Y)
+                SetCenterPos(main, startPos.X + d.X, startPos.Y + d.Y)
             end
         end))
         table.insert(dragBarConns, UserInputService.InputEnded:Connect(function(input)
@@ -3386,6 +3637,7 @@ function SwatUI:CreateWindow(title, size)
                 or input.UserInputType == Enum.UserInputType.Touch then
                 dragging = false
                 Tween(dragBar, 0.15, { BackgroundTransparency = 0.95 })
+                if self._saveMainPos then captureMainPos() end
             end
         end))
     end
@@ -3417,6 +3669,8 @@ function SwatUI:CreateWindow(title, size)
 
             self._saveMiniPos = false
             self._saveMainPos = false
+            main.Position = UDim2.fromScale(0.5, 0.5)
+            miniBar.Position = defaultMiniPos()
 
             for _, ref in ipairs(panelRefs) do
                 if ref.api and ref.api.SetValue then
@@ -3709,10 +3963,11 @@ function SwatUI:CreateWindow(title, size)
 
         local holder = gui:FindFirstChild("Notifications")
         if not holder then
+            local nW = math.clamp(GetViewport().X * 0.34, 180, isTouch and 260 or 300)
             holder = Create("Frame", {
                 Name = "Notifications",
-                Size = UDim2.new(0, isTouch and 260 or 290, 1, 0),
-                Position = UDim2.new(1, isTouch and -270 or -300, 0, 90),
+                Size = UDim2.new(0, nW, 1, 0),
+                Position = UDim2.new(1, -(nW + 10), 0, 90),
                 BackgroundTransparency = 1, ZIndex = 40,
             })
             holder.Parent = gui
