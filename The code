@@ -1,12 +1,13 @@
 --[[
-    SwatUI Library v18
-    - Movimento corrigido: o menu NÃO é mais empurrado ao soltar.
-        * toda a conta de posição usa o próprio ScreenGui como referência (antes usava a
-          câmera, que podia ter tamanho diferente e "puxava" o menu pra cima ao soltar)
-        * o limite de 80% fora da tela vale DURANTE o arrasto (o menu simplesmente para
-          no limite) e nada é ajustado depois que você solta
-        * o mini menu não volta mais pro topo sozinho
-    - Interface igual à v17
+    SwatUI Library v19
+    - OTIMIZADO: mexer nas configurações não trava mais o jogo
+        * salvar em arquivo agora é agrupado (1 gravação, não 1 por movimento do slider)
+        * sliders das configurações aplicam no máx. ~20x/seg (sempre com o valor final)
+        * tamanho/família de fonte: lista de textos em cache (antes varria a UI toda a cada tick)
+        * troca de cor do tema: 1 passada só pela UI (antes eram várias, com 2 buscas por objeto)
+    - VISUAL: brilho suave no topo do conteúdo, borda colorida ao passar o mouse,
+      bolinha do toggle com mola, halo no botão do slider, animações mais suaves
+    - Movimento e interface mantidos da v18
 ]]
 
 local SwatUI = {}
@@ -1728,7 +1729,13 @@ local function Gradient(c1, c2, rot)
     return Create("UIGradient", { Color = ColorSequence.new(c1, c2), Rotation = rot or 0 })
 end
 local function Tween(inst, t, props)
-    local tw = TweenService:Create(inst, TweenInfo.new(t or 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+    local tw = TweenService:Create(inst, TweenInfo.new(t or 0.18, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props)
+    tw:Play()
+    return tw
+end
+-- animação com "mola" (passa um pouquinho e volta)
+local function Spring(inst, t, props)
+    local tw = TweenService:Create(inst, TweenInfo.new(t or 0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), props)
     tw:Play()
     return tw
 end
@@ -2035,8 +2042,12 @@ local function NewElement(type, baseFrame)
             if ch:IsA("TextButton") and ch.Size == UDim2.new(1, 0, 1, 0) then hit = ch; break end
         end
         if stroke and hit then
-            hit.MouseEnter:Connect(function() Tween(stroke, 0.15, { Color = Theme.StrokeLight }) end)
-            hit.MouseLeave:Connect(function() Tween(stroke, 0.22, { Color = Theme.Stroke }) end)
+            hit.MouseEnter:Connect(function()
+                Tween(stroke, 0.16, { Color = Theme.Accent:Lerp(Theme.Stroke, 0.5), Thickness = 1.5 })
+            end)
+            hit.MouseLeave:Connect(function()
+                Tween(stroke, 0.24, { Color = Theme.Stroke, Thickness = 1 })
+            end)
         end
     end)
     return el
@@ -2227,6 +2238,21 @@ function SwatUI:CreateWindow(title, size)
     Create("UIGradient", { Name = "SwatDepth", Rotation = 90,
         Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(204, 210, 228)) }).Parent = tabContainer
 
+    -- brilho suave (cor de destaque) no topo da área de conteúdo
+    local topGlow = Create("Frame", {
+        Name = "SwatTopGlow", Size = UDim2.new(1, -16, 0, 70), Position = UDim2.new(0, 8, 0, 8),
+        BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, ZIndex = 3,
+    }, {
+        Corner(14),
+        Create("UIGradient", {
+            Rotation = 90,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.9), NumberSequenceKeypoint.new(1, 1),
+            }),
+        }),
+    })
+    topGlow.Parent = contentFrame
+
     -- ============ MINI BAR ============
     local miniBar = Create("Frame", {
         AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2320,11 +2346,18 @@ function SwatUI:CreateWindow(title, size)
         end
     end
 
+    -- Gravação agrupada: vários persist() seguidos (ex.: arrastando um slider) viram UMA gravação.
+    local persistQueued = false
     local function persist()
         if not (isfile and writefile) then return false end
-        local okp, encoded = pcall(function() return HttpService:JSONEncode(saveData) end)
-        if not okp then return false end
-        return pcall(writefile, SAVE_FILE, encoded)
+        if persistQueued then return true end
+        persistQueued = true
+        task.delay(0.5, function()
+            persistQueued = false
+            local okp, encoded = pcall(function() return HttpService:JSONEncode(saveData) end)
+            if okp then pcall(writefile, SAVE_FILE, encoded) end
+        end)
+        return true
     end
 
     -- ============================================================
@@ -2770,55 +2803,54 @@ function SwatUI:CreateWindow(title, size)
     local function recolorTree(root, oldAccent, oldDark, oldHover, base, dark, hover)
         if not root then return end
 
-        local function colorMatches(c, target)
-            if not c or not target then return false end
-            return math.abs(c.R - target.R) < 0.01
-               and math.abs(c.G - target.G) < 0.01
-               and math.abs(c.B - target.B) < 0.01
+        local function m(c, t)
+            return math.abs(c.R - t.R) < 0.01
+               and math.abs(c.G - t.G) < 0.01
+               and math.abs(c.B - t.B) < 0.01
+        end
+        local function mapColor(c)
+            if m(c, oldAccent) then return base end
+            if m(c, oldDark) then return dark end
+            if m(c, oldHover) then return hover end
+            return nil
         end
 
-        local function applyOn(d)
-            pcall(function()
-                if d:IsA("Frame") or d:IsA("TextButton") or d:IsA("TextBox") then
-                    local bg = d.BackgroundColor3
-                    if colorMatches(bg, oldAccent) then d.BackgroundColor3 = base
-                    elseif colorMatches(bg, oldDark) then d.BackgroundColor3 = dark
-                    elseif colorMatches(bg, oldHover) then d.BackgroundColor3 = hover end
-                end
-                if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
-                    local tc = d.TextColor3
-                    if colorMatches(tc, oldAccent) then d.TextColor3 = base
-                    elseif colorMatches(tc, oldDark) then d.TextColor3 = dark
-                    elseif colorMatches(tc, oldHover) then d.TextColor3 = hover end
-                end
-                if d:IsA("ImageLabel") or d:IsA("ImageButton") then
-                    local ic = d.ImageColor3
-                    if colorMatches(ic, oldAccent) then d.ImageColor3 = base
-                    elseif colorMatches(ic, oldDark) then d.ImageColor3 = dark
-                    elseif colorMatches(ic, oldHover) then d.ImageColor3 = hover end
-                end
-                local st = d:FindFirstChildOfClass("UIStroke")
-                if st then
-                    if colorMatches(st.Color, oldAccent) then st.Color = base
-                    elseif colorMatches(st.Color, oldDark) then st.Color = dark
-                    elseif colorMatches(st.Color, oldHover) then st.Color = hover end
-                end
-                local grad = d:FindFirstChildOfClass("UIGradient")
-                if grad then
-                    local kps = grad.Color.Keypoints
-                    local k0 = kps[1].Value
-                    local k1 = kps[#kps].Value
-                    if colorMatches(k0, oldDark) or colorMatches(k1, oldAccent) then
-                        grad.Color = ColorSequence.new(dark, base)
-                    elseif colorMatches(k0, oldAccent) or colorMatches(k1, oldDark) then
-                        grad.Color = ColorSequence.new(base, dark)
+        -- UMA passada por todos os descendentes (strokes e gradients são tratados direto,
+        -- sem FindFirstChildOfClass por objeto).
+        for _, d in ipairs(root:GetDescendants()) do
+            local cn = d.ClassName
+            if cn == "UIStroke" then
+                local n = mapColor(d.Color)
+                if n then d.Color = n end
+            elseif cn == "UIGradient" then
+                if d.Name ~= "SwatDepth" then
+                    local kps = d.Color.Keypoints
+                    local k0, k1 = kps[1].Value, kps[#kps].Value
+                    if m(k0, oldDark) or m(k1, oldAccent) then
+                        d.Color = ColorSequence.new(dark, base)
+                    elseif m(k0, oldAccent) or m(k1, oldDark) then
+                        d.Color = ColorSequence.new(base, dark)
                     end
                 end
-            end)
+            else
+                if cn == "Frame" or cn == "TextButton" or cn == "TextBox" then
+                    if d.Name == "SwatGlow" then
+                        d.BackgroundColor3 = base
+                    else
+                        local n = mapColor(d.BackgroundColor3)
+                        if n then d.BackgroundColor3 = n end
+                    end
+                end
+                if cn == "TextLabel" or cn == "TextButton" or cn == "TextBox" then
+                    local n = mapColor(d.TextColor3)
+                    if n then d.TextColor3 = n end
+                end
+                if cn == "ImageLabel" or cn == "ImageButton" then
+                    local n = mapColor(d.ImageColor3)
+                    if n then d.ImageColor3 = n end
+                end
+            end
         end
-
-        applyOn(root)
-        for _, d in ipairs(root:GetDescendants()) do applyOn(d) end
     end
 
     function self:ApplyThemeColor(colorName)
@@ -2840,19 +2872,7 @@ function SwatUI:CreateWindow(title, size)
             ElementActive = dark, StrokeLight = base, Success = base,
         })
 
-        -- 1) Recolore TODOS os elementos registrados
-        for _, el in ipairs(self.Registry.all) do
-            local t = el:GetType()
-            if t ~= "colorPickers" and t ~= "dropdowns" then
-                if el.Frame and el.Frame.Parent then
-                    recolorTree(el.Frame, oldAccent, oldDark, oldHover, base, dark, hover)
-                    if el.Render then pcall(el.Render) end
-                    if el.RefreshColor then pcall(el.RefreshColor) end
-                end
-            end
-        end
-
-        -- 2) Recolore o GUi principal inteiro (pega settings panel, título, etc.)
+        -- 1+2) UMA passada recolore a UI inteira (elementos, settings, título...)
         recolorTree(gui, oldAccent, oldDark, oldHover, base, dark, hover)
         recolorTree(overlayGui, oldAccent, oldDark, oldHover, base, dark, hover)
 
@@ -2911,20 +2931,10 @@ function SwatUI:CreateWindow(title, size)
             end
         end
 
-        -- 8) Glows
-        for _, d in ipairs(gui:GetDescendants()) do
-            if d.Name == "SwatGlow" then d.BackgroundColor3 = base end
-        end
-        for _, d in ipairs(overlayGui:GetDescendants()) do
-            if d.Name == "SwatGlow" then d.BackgroundColor3 = base end
-        end
-
-        -- 9) Reaplica strokes de toggles/sliders via Render/RefreshColor
-        for _, el in ipairs(self.Registry.all) do
-            local t = el:GetType()
-            if t == "toggles" and el.Render then pcall(el.Render) end
-            if t == "sliders" and el.RefreshColor then pcall(el.RefreshColor) end
-            if t == "dropdowns" and el.RefreshColor then pcall(el.RefreshColor) end
+        -- 8) Dropdowns não têm listener de tema: atualiza o ícone/lista deles
+        --    (toggles e sliders já se atualizam pelos listeners do SetTheme)
+        for _, el in ipairs(self.Registry.dropdowns) do
+            if el.RefreshColor then pcall(el.RefreshColor) end
         end
 
         saveData["ThemeColor"] = colorName
@@ -2960,22 +2970,51 @@ function SwatUI:CreateWindow(title, size)
     end
 
     -- ============================================================
-    -- FONT SCALE
+    -- FONT SCALE + FONT FAMILY (otimizado: lista de textos em cache + 1 aplicação por frame)
     -- ============================================================
     self.FontScale = saveData["FontScale"] or 1.0
 
-    local function snapshotFonts()
-        local function scan(obj)
-            if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-                if obj:GetAttribute("BaseTextSize") == nil then
-                    obj:SetAttribute("BaseTextSize", obj.TextSize)
-                end
-            end
-            for _, c in ipairs(obj:GetChildren()) do scan(c) end
+    local textObjs = setmetatable({}, { __mode = "k" })          -- todos os textos da UI
+    local originalFontsMap = setmetatable({}, { __mode = "k" })
+
+    local function trackText(obj)
+        if not (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")) then return end
+        if textObjs[obj] then return end
+        textObjs[obj] = true
+        if obj:GetAttribute("BaseTextSize") == nil then obj:SetAttribute("BaseTextSize", obj.TextSize) end
+        -- elementos criados depois já nascem com a escala / fonte escolhidas
+        if self.FontScale ~= 1 then
+            local base = obj:GetAttribute("BaseTextSize")
+            obj.TextSize = math.max(6, math.floor(base * self.FontScale + 0.5))
         end
-        if main then scan(main) end
-        if gui then scan(gui) end
-        if overlayGui then scan(overlayGui) end
+        if self.SelectedFont then
+            local okF, fe = pcall(function() return Enum.Font[self.SelectedFont] end)
+            if okF and fe then
+                if originalFontsMap[obj] == nil then originalFontsMap[obj] = obj.Font end
+                obj.Font = fe
+            end
+        end
+    end
+
+    local function snapshotFonts()
+        for _, root in ipairs({ gui, overlayGui }) do
+            for _, d in ipairs(root:GetDescendants()) do trackText(d) end
+        end
+    end
+    snapshotFonts()
+    table.insert(self._cleanup, gui.DescendantAdded:Connect(trackText))
+    table.insert(self._cleanup, overlayGui.DescendantAdded:Connect(trackText))
+
+    local fontApplyQueued = false
+    local function applyFontScaleNow()
+        fontApplyQueued = false
+        local sc = self.FontScale
+        for obj in pairs(textObjs) do
+            if obj.Parent then
+                local base = obj:GetAttribute("BaseTextSize")
+                if base then obj.TextSize = math.max(6, math.floor(base * sc + 0.5)) end
+            end
+        end
     end
 
     function self:SetFontScale(scale)
@@ -2983,58 +3022,29 @@ function SwatUI:CreateWindow(title, size)
         self.FontScale = scale
         saveData["FontScale"] = scale
         persist()
-        snapshotFonts()
-        local function applyFont(obj)
-            if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-                local base = obj:GetAttribute("BaseTextSize")
-                if base then
-                    obj.TextSize = math.max(6, math.floor(base * scale + 0.5))
-                end
-            end
-            for _, c in ipairs(obj:GetChildren()) do applyFont(c) end
+        if not fontApplyQueued then
+            fontApplyQueued = true
+            task.defer(applyFontScaleNow)   -- vários ticks do slider viram uma aplicação só
         end
-        if main then applyFont(main) end
-        if gui then applyFont(gui) end
-        if overlayGui then applyFont(overlayGui) end
-    end
-
-    -- ============================================================
-    -- FONT FAMILY
-    -- ============================================================
-    local originalFontsMap = {}
-    local function saveOriginalFonts()
-        local function storeRecursive(obj)
-            if (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")) then
-                if not originalFontsMap[obj] then originalFontsMap[obj] = obj.Font end
-            end
-            for _, child in pairs(obj:GetChildren()) do storeRecursive(child) end
-        end
-        if main then storeRecursive(main) end
-        if gui then storeRecursive(gui) end
-        if overlayGui then storeRecursive(overlayGui) end
     end
 
     local function applyFontToAll(fontEnum)
-        saveOriginalFonts()
-        local function applyFontRecursive(obj)
-            if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-                pcall(function() obj.Font = fontEnum end)
+        for obj in pairs(textObjs) do
+            if obj.Parent then
+                if originalFontsMap[obj] == nil then originalFontsMap[obj] = obj.Font end
+                obj.Font = fontEnum
             end
-            for _, child in pairs(obj:GetChildren()) do applyFontRecursive(child) end
         end
-        if main then applyFontRecursive(main) end
-        if gui then applyFontRecursive(gui) end
-        if overlayGui then applyFontRecursive(overlayGui) end
         self.SelectedFont = fontEnum.Name
         saveData["SelectedFont"] = fontEnum.Name
         persist()
     end
 
     local function restoreOriginalFonts()
-        for obj, font in pairs(originalFontsMap) do
-            if obj and obj.Parent then pcall(function() obj.Font = font end) end
-        end
         self.SelectedFont = nil
+        for obj, font in pairs(originalFontsMap) do
+            if obj.Parent then pcall(function() obj.Font = font end) end
+        end
         saveData["SelectedFont"] = nil
         persist()
     end
@@ -3255,6 +3265,17 @@ function SwatUI:CreateWindow(title, size)
             BackgroundTransparency = 1, Text = "", AutoButtonColor = false, ZIndex = 3,
         })
         click.Parent = row
+        -- aplica no máx. a cada 0.05s (sempre com o ÚLTIMO valor): evita trabalho pesado a cada pixel
+        local pendingV, emitScheduled = nil, false
+        local function emit(v)
+            pendingV = v
+            if emitScheduled then return end
+            emitScheduled = true
+            task.delay(0.05, function()
+                emitScheduled = false
+                if onChange then task.spawn(onChange, pendingV) end
+            end)
+        end
         local function apply(v, cb)
             v = math.clamp(v, min, max)
             v = math.floor(v / step + 0.5) * step
@@ -3262,7 +3283,7 @@ function SwatUI:CreateWindow(title, size)
             fill.Size = UDim2.new(rel, 0, 1, 0)
             knob.Position = UDim2.new(rel, -6, 0.5, -6)
             valLbl.Text = (step < 1) and string.format("%.2f", v) or tostring(math.floor(v + 0.5))
-            if cb and onChange then task.spawn(onChange, v) end
+            if cb and onChange then emit(v) end
         end
         local function fromX(x)
             local rel = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
@@ -4440,14 +4461,14 @@ function SwatUI:_ExtendTab(tab)
             if toggled then
                 Tween(bg, spd, { BackgroundColor3 = isHolding and holdDark or dark })
                 Tween(bgStroke, spd, { Color = col, Thickness = isHolding and 2.5 or 2 })
-                Tween(circle, spd, {
+                Spring(circle, spd + 0.12, {
                     Size = UDim2.new(0, cs, 0, cs),
                     Position = UDim2.new(1, -2 - cs, 0.5, -cs/2),
                 })
             else
                 Tween(bg, spd, { BackgroundColor3 = isHolding and Theme.ElementHover:Lerp(Theme.BackgroundAlt, 0.35) or Theme.ElementHover })
                 Tween(bgStroke, spd, { Color = isHolding and col or Theme.StrokeLight, Thickness = isHolding and 2 or 1 })
-                Tween(circle, spd, {
+                Spring(circle, spd + 0.12, {
                     Size = UDim2.new(0, cs, 0, cs),
                     Position = UDim2.new(0, isHolding and 1 or 2, 0.5, -cs/2),
                 })
@@ -4566,6 +4587,13 @@ function SwatUI:_ExtendTab(tab)
         }, { Corner(99), Stroke(window.CurrentAccentColor or Theme.Accent, 2) })
         knob.Parent = bar
         local knobStroke = knob:FindFirstChildOfClass("UIStroke")
+        local halo = Create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
+            Size = UDim2.new(2.2, 0, 2.2, 0),
+            BackgroundColor3 = window.CurrentAccentColor or Theme.Accent,
+            BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 1,
+        }, { Corner(99) })
+        halo.Parent = knob
 
         local click = Create("TextButton", {
             Size = UDim2.new(1, 0, 0, isTouch and 28 or 24),
@@ -4606,6 +4634,7 @@ function SwatUI:_ExtendTab(tab)
             if knobStroke then
                 Tween(knobStroke, 0.12, { Transparency = held and 0.2 or 0 })
             end
+            Tween(halo, 0.2, { BackgroundTransparency = held and 0.8 or 1 })
         end
 
         click.InputBegan:Connect(function(input)
