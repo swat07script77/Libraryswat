@@ -1,9 +1,12 @@
 --[[
-    SwatUI Library v17
-    - Arrastar: usa o esquema simples (InputBegan no frame + input.Changed pra soltar +
-      UserInputService.InputChanged com Delta), igual no PC (mouse) e no celular (toque)
-    - Removida a sombra preta atrás do menu
-    - Interface mantida igual à v16
+    SwatUI Library v18
+    - Movimento corrigido: o menu NÃO é mais empurrado ao soltar.
+        * toda a conta de posição usa o próprio ScreenGui como referência (antes usava a
+          câmera, que podia ter tamanho diferente e "puxava" o menu pra cima ao soltar)
+        * o limite de 80% fora da tela vale DURANTE o arrasto (o menu simplesmente para
+          no limite) e nada é ajustado depois que você solta
+        * o mini menu não volta mais pro topo sozinho
+    - Interface igual à v17
 ]]
 
 local SwatUI = {}
@@ -1729,7 +1732,14 @@ local function Tween(inst, t, props)
     tw:Play()
     return tw
 end
+-- Espaço de referência = o próprio ScreenGui (o "pai" de todas as janelas).
+-- Se ainda não tem tamanho (primeiro frame), cai pro tamanho da câmera.
+local SpaceGui = nil
 local function GetViewport()
+    if SpaceGui and SpaceGui.Parent then
+        local sz = SpaceGui.AbsoluteSize
+        if sz.X > 0 and sz.Y > 0 then return sz end
+    end
     local cam = workspace.CurrentCamera
     return cam and cam.ViewportSize or Vector2.new(1280, 720)
 end
@@ -1740,42 +1750,55 @@ local function IsTouchDevice() return UserInputService.TouchEnabled end
 -- ============================================================
 -- Todas as posições de janela são guardadas como FRAÇÃO da tela (scale puro),
 -- assim o UIScale não bagunça os offsets.
--- Quanto do menu precisa continuar visível: 20% (mín. 150px na horizontal / 60px na vertical).
--- Assim ele pode ir até ~80% pra fora da tela, mas a barra de título (topo) nunca some.
-local function CenterBounds(w, h)
-    local vp = GetViewport()
-    local vx = math.min(w, math.max(w * 0.2, 150))
-    local vy = math.min(h, math.max(h * 0.2, 60))
-    return vp, vx - w / 2, vp.X - vx + w / 2, h / 2, vp.Y - vy + h / 2
+-- Posição SEMPRE relativa ao pai do frame (o ScreenGui): AbsolutePosition - pai.AbsolutePosition,
+-- dividido por pai.AbsoluteSize. Assim a fração salva bate exatamente com o que o Roblox desenha.
+local function ParentSpace(frame)
+    local p = frame.Parent
+    if p and p:IsA("GuiBase2d") and p.AbsoluteSize.X > 0 and p.AbsoluteSize.Y > 0 then
+        return p.AbsolutePosition, p.AbsoluteSize
+    end
+    return Vector2.new(0, 0), GetViewport()
 end
 
-local function ClampCenter(cx, cy, w, h)
-    local vp, minX, maxX, minY, maxY = CenterBounds(w, h)
-    if minX > maxX then cx = vp.X * 0.5 else cx = math.clamp(cx, minX, maxX) end
-    if minY > maxY then cy = vp.Y * 0.5 else cy = math.clamp(cy, minY, maxY) end
-    return cx, cy, vp
+-- centro do frame em coordenadas do pai
+local function CenterOf(frame)
+    local origin, space = ParentSpace(frame)
+    return frame.AbsolutePosition + frame.AbsoluteSize * 0.5 - origin, space
 end
 
+-- O menu pode ficar até 80% fora da tela (sobra >= 20%, mín. 24px visíveis).
+-- Em cima ele não passa da borda (a barra de título nunca some).
+local OFFSCREEN_MAX = 0.8
+local function ClampCenter(cx, cy, w, h, space)
+    local vx = math.min(math.max(w * (1 - OFFSCREEN_MAX), 24), w)
+    local vy = math.min(math.max(h * (1 - OFFSCREEN_MAX), 24), h)
+    local minX, maxX = vx - w / 2, space.X - vx + w / 2
+    local minY, maxY = h / 2, space.Y - vy + h / 2
+    if minX > maxX then cx = space.X * 0.5 else cx = math.clamp(cx, minX, maxX) end
+    if minY > maxY then cy = space.Y * 0.5 else cy = math.clamp(cy, minY, maxY) end
+    return cx, cy
+end
+
+-- coloca o frame com o CENTRO em (cx, cy) (coordenadas do pai), respeitando o limite
 local function SetCenterPos(frame, cx, cy)
-    local vp0 = GetViewport()
-    if vp0.X < 1 or vp0.Y < 1 then return end
-    local nx, ny, vp = ClampCenter(cx, cy, frame.AbsoluteSize.X, frame.AbsoluteSize.Y)
-    frame.Position = UDim2.fromScale(nx / vp.X, ny / vp.Y)
+    local _, space = ParentSpace(frame)
+    if space.X < 1 or space.Y < 1 then return end
+    local nx, ny = ClampCenter(cx, cy, frame.AbsoluteSize.X, frame.AbsoluteSize.Y, space)
+    frame.Position = UDim2.fromScale(nx / space.X, ny / space.Y)
 end
 
 local function GetCenterFrac(frame)
-    local vp = GetViewport()
-    local c = frame.AbsolutePosition + frame.AbsoluteSize * 0.5
-    return { X = c.X / vp.X, Y = c.Y / vp.Y }
+    local c, space = CenterOf(frame)
+    return { X = c.X / space.X, Y = c.Y / space.Y }
 end
 
 -- mantém o frame (de tamanho w x h já escalado por s) dentro dos limites
 local function ClampFramePos(frame, w, h, s)
-    local vp0 = GetViewport()
-    if vp0.X < 1 or vp0.Y < 1 then return end
+    local _, space = ParentSpace(frame)
+    if space.X < 1 or space.Y < 1 then return end
     local p = frame.Position
-    local nx, ny, vp = ClampCenter(p.X.Scale * vp0.X, p.Y.Scale * vp0.Y, w * s, h * s)
-    frame.Position = UDim2.fromScale(nx / vp.X, ny / vp.Y)
+    local nx, ny = ClampCenter(p.X.Scale * space.X, p.Y.Scale * space.Y, w * s, h * s, space)
+    frame.Position = UDim2.fromScale(nx / space.X, ny / space.Y)
 end
 
 -- escala: cresce um pouco em telas grandes e SEMPRE encolhe se não couber na tela
@@ -1816,26 +1839,14 @@ end
 -- ============================================================
 -- DRAG HELPERS
 -- ============================================================
--- posição "crua" (sem limites): é o mesmo comportamento do código simples de arrastar
-local function SetCenterRaw(frame, cx, cy)
-    local vp = GetViewport()
-    if vp.X < 1 or vp.Y < 1 then return end
-    frame.Position = UDim2.fromScale(cx / vp.X, cy / vp.Y)
-end
-
--- ao SOLTAR: se sobrou menos de ~20% (mín. 150px) visível, traz de volta pra tela
-local function SettleFrame(frame)
-    local c = frame.AbsolutePosition + frame.AbsoluteSize * 0.5
-    SetCenterPos(frame, c.X, c.Y)
-end
-
--- Arrastar (mouse e toque):
+-- Arrastar (mouse e toque), no esquema simples:
 --   InputBegan no frame -> guarda início; input.Changed detecta o fim (State.End);
 --   UserInputService.InputChanged move pelo Delta.
+-- Nada é "ajustado" ao soltar: o limite de 80% já vale durante o arrasto.
 -- `canStart(input)` (opcional) decide se aquele clique/toque pode iniciar o arrasto.
 local function MakeDraggable(handle, target, canDrag, onEnd, canStart)
     target = target or handle
-    local dragging, dragStart, startCenter = false, nil, nil
+    local dragging, dragInput, dragStart, startCenter = false, nil, nil, nil
 
     local c1 = handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1844,14 +1855,15 @@ local function MakeDraggable(handle, target, canDrag, onEnd, canStart)
             if canStart and not canStart(input) then return end
 
             dragging = true
+            dragInput = input
             dragStart = input.Position
-            startCenter = target.AbsolutePosition + target.AbsoluteSize * 0.5
+            startCenter = (CenterOf(target))
 
             input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
-                    if dragging then
+                    if dragging and dragInput == input then
                         dragging = false
-                        SettleFrame(target)
+                        dragInput = nil
                         if onEnd then task.spawn(onEnd) end
                     end
                 end
@@ -1860,10 +1872,12 @@ local function MakeDraggable(handle, target, canDrag, onEnd, canStart)
     end)
 
     local c2 = UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
+        if not dragging then return end
+        local isMouse = input.UserInputType == Enum.UserInputType.MouseMovement
+        local isTouch = input.UserInputType == Enum.UserInputType.Touch and input == dragInput
+        if isMouse or isTouch then
             local delta = input.Position - dragStart
-            SetCenterRaw(target, startCenter.X + delta.X, startCenter.Y + delta.Y)
+            SetCenterPos(target, startCenter.X + delta.X, startCenter.Y + delta.Y)
         end
     end)
 
@@ -2075,6 +2089,7 @@ function SwatUI:CreateWindow(title, size)
     })
     MountGui(gui)
     self.ScreenGui = gui
+    SpaceGui = gui
 
     local overlayGui = Create("ScreenGui", {
         Name = HttpService:GenerateGUID(false), IgnoreGuiInset = true, ResetOnSpawn = false,
@@ -2616,7 +2631,7 @@ function SwatUI:CreateWindow(title, size)
         miniScale.Scale = sMini
         confirmScale.Scale = ComputeAdaptiveScale(340, 170, 1.3)
         ClampFramePos(main, w, h, sMain)
-        if self._saveMiniPos and saveData["MiniPosF"] then
+        if miniBar.Visible or (self._saveMiniPos and saveData["MiniPosF"]) then
             ClampFramePos(miniBar, MINI_WIDTH, MINI_HEIGHT, sMini)
         else
             miniBar.Position = defaultMiniPos()
@@ -2641,6 +2656,9 @@ function SwatUI:CreateWindow(title, size)
         self:_UpdateAdaptive()
     end))
     table.insert(self._cleanup, function() if camConn then camConn:Disconnect() end end)
+    table.insert(self._cleanup, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        self:_UpdateAdaptive()
+    end))
     self:_UpdateAdaptive()
 
     -- ============================================================
@@ -3659,7 +3677,7 @@ function SwatUI:CreateWindow(title, size)
                 or input.UserInputType == Enum.UserInputType.Touch then
                 if self._locked then return end
                 dragging = true; start = input.Position; startSize = main.AbsoluteSize
-                startCenter = main.AbsolutePosition + main.AbsoluteSize * 0.5
+                startCenter = (CenterOf(main))
             end
         end))
         table.insert(resizeConns, UserInputService.InputChanged:Connect(function(input)
@@ -3721,7 +3739,7 @@ function SwatUI:CreateWindow(title, size)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
                 if self._locked then return end
-                dragging = true; start = input.Position; startPos = main.AbsolutePosition + main.AbsoluteSize * 0.5
+                dragging = true; start = input.Position; startPos = (CenterOf(main))
                 Tween(dragBar, 0.15, { BackgroundTransparency = 0.2 })
             end
         end))
@@ -3729,7 +3747,7 @@ function SwatUI:CreateWindow(title, size)
             if dragging and start and startPos and (input.UserInputType == Enum.UserInputType.MouseMovement
                 or input.UserInputType == Enum.UserInputType.Touch) then
                 local d = input.Position - start
-                SetCenterRaw(main, startPos.X + d.X, startPos.Y + d.Y)
+                SetCenterPos(main, startPos.X + d.X, startPos.Y + d.Y)
             end
         end))
         table.insert(dragBarConns, UserInputService.InputEnded:Connect(function(input)
@@ -3737,7 +3755,6 @@ function SwatUI:CreateWindow(title, size)
                 or input.UserInputType == Enum.UserInputType.Touch then
                 dragging = false
                 Tween(dragBar, 0.15, { BackgroundTransparency = 0.95 })
-                SettleFrame(main)
                 if self._saveMainPos then captureMainPos() end
             end
         end))
